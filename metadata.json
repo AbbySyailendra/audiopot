@@ -1,0 +1,6 @@
+{
+  "name": "Audiopot Studio",
+  "description": "Studio pembuat video klip musik otomatis dengan transkripsi lirik AI dan animasi visual reaktif audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
