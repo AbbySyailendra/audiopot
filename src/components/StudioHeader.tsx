@@ -1,6 +1,6 @@
 import React from "react";
 
-export type StudioStep = "upload" | "lyrics" | "visual" | "trim" | "docs";
+export type StudioStep = "import" | "upload" | "lyrics" | "visual" | "trim" | "docs";
 
 interface StudioHeaderProps {
   activeStep: StudioStep;
@@ -12,6 +12,7 @@ interface StudioHeaderProps {
 }
 
 const NAV_ITEMS: Array<{ id: StudioStep; label: string }> = [
+  { id: "import", label: "Import" },
   { id: "upload", label: "Upload Audio" },
   { id: "lyrics", label: "Editor Lirik" },
   { id: "visual", label: "Gaya Visual" },
@@ -42,7 +43,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           Audiopot
         </a>
 
-        {/* Zone 2: 5 concise single-line workflow & docs navigation links */}
+        {/* Zone 2: Concise single-line workflow & docs navigation links */}
         <nav className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium">
           {NAV_ITEMS.map((item) => {
             const isActive = activeStep === item.id;

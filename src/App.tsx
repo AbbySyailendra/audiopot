@@ -488,6 +488,7 @@ export default function App() {
         const mp3Blob = await res.blob();
         const mp3File = new File([mp3Blob], safeFileName, { type: "audio/mpeg" });
 
+        setActiveStep("upload");
         await handleFileSelected(mp3File, { title, artist });
       } catch (err: unknown) {
         setYoutubeError(
@@ -556,6 +557,7 @@ export default function App() {
 
   const handleSelectStep = useCallback(
     (step: StudioStep) => {
+      const prevStep = activeStep;
       setActiveStep(step);
       setHighlightTrim(false);
 
@@ -564,10 +566,17 @@ export default function App() {
         return;
       }
 
+      if (step === "import") {
+        setTimeout(() => {
+          uploadSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }, 40);
+        return;
+      }
+
       if (step === "upload") {
         setTimeout(() => {
           uploadSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          if (!audioUrl) {
+          if (prevStep === "upload" && !audioUrl) {
             fileInputRef.current?.click();
           }
         }, 40);
@@ -591,7 +600,7 @@ export default function App() {
         }, 50);
       }
     },
-    [audioUrl]
+    [activeStep, audioUrl]
   );
 
   const handleTogglePlay = useCallback(async () => {
@@ -1016,6 +1025,8 @@ export default function App() {
           <>
             <div ref={uploadSectionRef}>
               <AudioUploadCard
+                mode={activeStep === "import" ? "import" : "upload"}
+                onBackToUpload={() => handleSelectStep("upload")}
                 fileName={fileName}
                 fileFormat={fileFormat}
                 durationSec={duration}

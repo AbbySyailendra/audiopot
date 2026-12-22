@@ -5,6 +5,8 @@ import { formatTime } from "../utils/lrcParser";
 export type TranscriptionEngine = "gemini" | "claude";
 
 interface AudioUploadCardProps {
+  mode?: "upload" | "import";
+  onBackToUpload?: () => void;
   fileName: string | null;
   fileFormat: string | null;
   durationSec: number;
@@ -29,6 +31,8 @@ interface AudioUploadCardProps {
 }
 
 export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
+  mode = "upload",
+  onBackToUpload,
   fileName,
   fileFormat,
   durationSec,
@@ -92,7 +96,92 @@ export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
         className="hidden"
       />
 
-      {!fileName ? (
+      {mode === "import" ? (
+        <div className="rounded-lg border border-white/10 bg-white/[0.015] p-6 sm:p-8 space-y-5">
+          <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div className="space-y-2 max-w-xl">
+              <div className="flex items-center gap-2.5 text-blue-400">
+                <Link2 className="w-5 h-5 shrink-0" />
+                <span className="text-sm font-semibold text-white">
+                  Import Audio dari YouTube
+                </span>
+              </div>
+              <p className="text-sm text-slate-400 leading-relaxed">
+                Tempel tautan video YouTube untuk langsung mengunduhnya menjadi file MP3 dan memproses lirik otomatis di studio.
+              </p>
+              {showEngineSelector && (
+                <div className="pt-1 flex flex-wrap items-center gap-2 text-xs">
+                  <label htmlFor="import-engine-select" className="text-slate-400">
+                    Mesin Transkrip:
+                  </label>
+                  <select
+                    id="import-engine-select"
+                    value={transcriptionEngine}
+                    onChange={(e) =>
+                      onTranscriptionEngineChange(e.target.value as TranscriptionEngine)
+                    }
+                    disabled={isBusy}
+                    className="h-8 px-2.5 rounded-lg bg-[#0B0D12] border border-white/15 text-xs text-slate-200 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="gemini">Gemini API</option>
+                    <option value="claude">Claude API</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {onBackToUpload && (
+              <button
+                type="button"
+                onClick={onBackToUpload}
+                disabled={isBusy}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-white/15 hover:bg-white/[0.06] disabled:opacity-50 text-slate-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Kembali ke Upload Audio
+              </button>
+            )}
+          </div>
+
+          <form
+            onSubmit={handleYoutubeSubmit}
+            className="flex flex-col sm:flex-row gap-2.5"
+          >
+            <div className="relative flex-1">
+              <Link2 className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="url"
+                value={youtubeUrl}
+                onChange={(e) => setYoutubeUrl(e.target.value)}
+                disabled={isBusy}
+                autoFocus
+                placeholder="Tempel URL YouTube di sini (contoh: https://www.youtube.com/watch?v=...)"
+                className="w-full h-11 pl-9 pr-3 rounded-lg bg-[#0B0D12] border border-white/15 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-60"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={!youtubeUrl.trim() || isBusy}
+              className="inline-flex items-center justify-center gap-2 h-11 px-5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
+            >
+              {isImportingYoutube ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Mengunduh MP3...
+                </>
+              ) : (
+                "Import ke MP3"
+              )}
+            </button>
+          </form>
+
+          {youtubeError && (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+              {youtubeError}
+            </div>
+          )}
+        </div>
+      ) : !fileName ? (
         <div
           ref={dropRef}
           onDragOver={(e) => {
@@ -116,7 +205,7 @@ export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
                 </span>
               </div>
               <p className="text-sm text-slate-400 leading-relaxed">
-                Tarik file lagu ke area ini, pilih dari perangkat Anda, atau tempel tautan YouTube untuk langsung diubah ke MP3 dan disinkronkan liriknya.
+                Tarik file lagu ke area ini atau pilih dari perangkat Anda untuk langsung disinkronkan liriknya secara otomatis.
               </p>
               {showEngineSelector && (
                 <div className="pt-1 flex flex-wrap items-center gap-2 text-xs">
@@ -159,43 +248,6 @@ export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
               </button>
             </div>
           </div>
-
-          <form
-            onSubmit={handleYoutubeSubmit}
-            className="pt-4 border-t border-white/[0.08] flex flex-col sm:flex-row gap-2.5"
-          >
-            <div className="relative flex-1">
-              <Link2 className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="url"
-                value={youtubeUrl}
-                onChange={(e) => setYoutubeUrl(e.target.value)}
-                disabled={isBusy}
-                placeholder="Tempel URL YouTube di sini (contoh: https://www.youtube.com/watch?v=...)"
-                className="w-full h-10 pl-9 pr-3 rounded-lg bg-[#0B0D12] border border-white/15 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-60"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={!youtubeUrl.trim() || isBusy}
-              className="inline-flex items-center justify-center gap-2 h-10 px-4 rounded-lg bg-white/[0.09] hover:bg-white/[0.16] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
-            >
-              {isImportingYoutube ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Mengunduh MP3...
-                </>
-              ) : (
-                "Import dari YouTube"
-              )}
-            </button>
-          </form>
-
-          {youtubeError && (
-            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-              {youtubeError}
-            </div>
-          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -284,37 +336,6 @@ export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
             </div>
           </div>
 
-          <form
-            onSubmit={handleYoutubeSubmit}
-            className="pt-3 border-t border-white/[0.08] flex flex-col sm:flex-row gap-2"
-          >
-            <div className="relative flex-1">
-              <Link2 className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="url"
-                value={youtubeUrl}
-                onChange={(e) => setYoutubeUrl(e.target.value)}
-                disabled={isBusy}
-                placeholder="Ganti lagu dari URL YouTube (otomatis diunduh ke MP3)..."
-                className="w-full h-9 pl-8 pr-3 rounded-lg bg-[#0B0D12] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-60"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={!youtubeUrl.trim() || isBusy}
-              className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
-            >
-              {isImportingYoutube ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Mengunduh MP3...
-                </>
-              ) : (
-                "Import YouTube"
-              )}
-            </button>
-          </form>
-
           {(showKnownLyrics || transcriptionEngine === "claude") && (
             <div className="pt-3 border-t border-white/[0.08] space-y-2">
               <label className="block text-xs text-slate-400">
@@ -329,12 +350,6 @@ export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
                 placeholder="Tempel lirik baris demi baris di sini..."
                 className="w-full rounded-lg bg-[#0B0D12] border border-white/15 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
               />
-            </div>
-          )}
-
-          {youtubeError && (
-            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-              {youtubeError}
             </div>
           )}
 
