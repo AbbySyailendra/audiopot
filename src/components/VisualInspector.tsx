@@ -16,13 +16,35 @@ interface VisualInspectorProps {
 
 export const VisualInspector: React.FC<VisualInspectorProps> = ({ config, onChange }) => {
   const coverInputRef = useRef<HTMLInputElement | null>(null);
+  const bgInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleCoverUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (config.coverArtUrl?.startsWith("blob:")) {
+      URL.revokeObjectURL(config.coverArtUrl);
+    }
     const url = URL.createObjectURL(file);
     onChange({ coverArtUrl: url });
     e.target.value = "";
+  };
+
+  const handleBackgroundUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (config.backgroundImageUrl?.startsWith("blob:")) {
+      URL.revokeObjectURL(config.backgroundImageUrl);
+    }
+    const url = URL.createObjectURL(file);
+    onChange({ backgroundImageUrl: url });
+    e.target.value = "";
+  };
+
+  const handleRemoveBackground = () => {
+    if (config.backgroundImageUrl?.startsWith("blob:")) {
+      URL.revokeObjectURL(config.backgroundImageUrl);
+    }
+    onChange({ backgroundImageUrl: null });
   };
 
   return (
@@ -53,6 +75,92 @@ export const VisualInspector: React.FC<VisualInspectorProps> = ({ config, onChan
             }
           )}
         </div>
+      </div>
+
+      {/* Custom Background Image */}
+      <div className="space-y-2.5 pt-2 border-t border-white/[0.08]">
+        <label className="block text-xs font-semibold text-slate-300">
+          Gambar Background Kustom
+        </label>
+        <p className="text-[11px] text-slate-400 leading-relaxed">
+          Unggah foto atau artwork sebagai latar belakang penuh. Lirik akan tampil di depan gambar.
+        </p>
+
+        <input
+          ref={bgInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleBackgroundUpload}
+          className="hidden"
+        />
+
+        <div className="flex items-center gap-2.5">
+          {config.backgroundImageUrl && (
+            <div className="w-14 h-9 rounded-md overflow-hidden border border-white/15 shrink-0 bg-black">
+              <img
+                src={config.backgroundImageUrl}
+                alt="Pratinjau background"
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => bgInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/15 hover:bg-white/[0.06] text-xs font-medium text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <ImagePlus className="w-3.5 h-3.5" />
+            {config.backgroundImageUrl ? "Ganti Background" : "Unggah Background"}
+          </button>
+          {config.backgroundImageUrl && (
+            <button
+              type="button"
+              onClick={handleRemoveBackground}
+              aria-label="Hapus gambar background"
+              className="p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {config.backgroundImageUrl && (
+          <div className="grid grid-cols-2 gap-4 pt-1">
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-xs text-slate-400">
+                <span>Gelapkan</span>
+                <span className="font-mono text-slate-200">
+                  {Math.round(config.backgroundOverlayOpacity * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={0.85}
+                step={0.05}
+                value={config.backgroundOverlayOpacity}
+                onChange={(e) => onChange({ backgroundOverlayOpacity: Number(e.target.value) })}
+                className="w-full accent-blue-500 cursor-pointer"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-xs text-slate-400">
+                <span>Blur</span>
+                <span className="font-mono text-slate-200">{config.backgroundBlur}px</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={24}
+                step={1}
+                value={config.backgroundBlur}
+                onChange={(e) => onChange({ backgroundBlur: Number(e.target.value) })}
+                className="w-full accent-blue-500 cursor-pointer"
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Visual Animation Preset */}

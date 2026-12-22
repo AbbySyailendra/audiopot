@@ -36,6 +36,8 @@ export class LyricVideoRenderer {
   private scrollIndexFloat = 0;
   private coverImage: HTMLImageElement | null = null;
   private loadedCoverUrl: string | null = null;
+  private backgroundImage: HTMLImageElement | null = null;
+  private loadedBackgroundUrl: string | null = null;
   private vinylAngle = 0;
   private prismAngle = 0;
 
@@ -126,7 +128,9 @@ export class LyricVideoRenderer {
       return;
     }
     const img = new Image();
-    img.crossOrigin = "anonymous";
+    if (!url.startsWith("blob:") && !url.startsWith("data:")) {
+      img.crossOrigin = "anonymous";
+    }
     img.onload = () => {
       if (this.loadedCoverUrl === url) {
         this.coverImage = img;
@@ -135,6 +139,30 @@ export class LyricVideoRenderer {
     img.onerror = () => {
       if (this.loadedCoverUrl === url) {
         this.coverImage = null;
+      }
+    };
+    img.src = url;
+  }
+
+  private syncBackgroundImage(url: string | null) {
+    if (url === this.loadedBackgroundUrl) return;
+    this.loadedBackgroundUrl = url;
+    if (!url) {
+      this.backgroundImage = null;
+      return;
+    }
+    const img = new Image();
+    if (!url.startsWith("blob:") && !url.startsWith("data:")) {
+      img.crossOrigin = "anonymous";
+    }
+    img.onload = () => {
+      if (this.loadedBackgroundUrl === url) {
+        this.backgroundImage = img;
+      }
+    };
+    img.onerror = () => {
+      if (this.loadedBackgroundUrl === url) {
+        this.backgroundImage = null;
       }
     };
     img.src = url;
@@ -151,6 +179,7 @@ export class LyricVideoRenderer {
     isPlaying: boolean
   ) {
     this.syncCoverImage(config.coverArtUrl);
+    this.syncBackgroundImage(config.backgroundImageUrl);
     const theme = COLOR_THEMES[config.colorTheme];
     const metrics = this.analyzeAudio(freqData, isPlaying, currentTime);
 
@@ -162,8 +191,32 @@ export class LyricVideoRenderer {
     ctx.fillStyle = baseGrad;
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle blurred cover art ambient tint when available (non-vinyl presets)
-    if (this.coverImage && config.visualPreset !== "vinyl") {
+    const hasCustomBackground = Boolean(this.backgroundImage);
+
+    if (this.backgroundImage) {
+      ctx.save();
+      const blurPx = Math.max(0, config.backgroundBlur || 0);
+      if (blurPx > 0) {
+        ctx.filter = `blur(${blurPx}px)`;
+      }
+      // Slight overscan when blurred so edges remain clean, plus subtle beat breathe
+      const overscan = blurPx > 0 ? 1.08 : 1.02;
+      const scale =
+        Math.max(width / this.backgroundImage.width, height / this.backgroundImage.height) *
+        (overscan + metrics.bass * 0.018);
+      const dw = this.backgroundImage.width * scale;
+      const dh = this.backgroundImage.height * scale;
+      ctx.drawImage(this.backgroundImage, (width - dw) / 2, (height - dh) / 2, dw, dh);
+      ctx.restore();
+
+      // Dark readability scrim so foreground lyrics stay sharp
+      const overlayAlpha = Math.max(0, Math.min(0.9, config.backgroundOverlayOpacity ?? 0.45));
+      if (overlayAlpha > 0) {
+        ctx.fillStyle = `rgba(0, 0, 0, ${overlayAlpha})`;
+        ctx.fillRect(0, 0, width, height);
+      }
+    } else if (this.coverImage && config.visualPreset !== "vinyl") {
+      // Subtle blurred cover art ambient tint when available (non-vinyl presets)
       ctx.save();
       ctx.globalAlpha = 0.14 + metrics.bass * 0.08;
       ctx.filter = "blur(48px) saturate(1.25)";
@@ -174,7 +227,11 @@ export class LyricVideoRenderer {
       ctx.restore();
     }
 
-    // Draw selected visual preset
+    // Draw selected visual preset (toned down when a custom background image is active)
+    ctx.save();
+    if (hasCustomBackground && (config.visualPreset === "aurora" || config.visualPreset === "prism" || config.visualPreset === "starlight")) {
+      ctx.globalAlpha = 0.55;
+    }
     switch (config.visualPreset) {
       case "aurora":
         this.drawAurora(ctx, width, height, currentTime, metrics, theme, config);
@@ -192,6 +249,7 @@ export class LyricVideoRenderer {
         this.drawPrism(ctx, width, height, currentTime, metrics, theme, config, isPlaying);
         break;
     }
+    ctx.restore();
 
     // Optional bottom frequency bar accent when not already prominent
     if (config.showSpectrum && config.visualPreset !== "spectrum") {

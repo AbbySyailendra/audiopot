@@ -1,6 +1,6 @@
 import React from "react";
 
-export type StudioStep = "upload" | "lyrics" | "visual" | "trim" | "admin" | "docs";
+export type StudioStep = "upload" | "lyrics" | "visual" | "trim" | "docs";
 
 interface StudioHeaderProps {
   activeStep: StudioStep;

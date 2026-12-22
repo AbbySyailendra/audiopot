@@ -31,6 +31,7 @@ interface VideoPreviewStageProps {
   isMuted: boolean;
   isExporting: boolean;
   exportProgress: number;
+  exportStatusText?: string | null;
   exportedVideoUrl: string | null;
   exportedExtension: string;
   onTogglePlay: () => void;
@@ -63,6 +64,7 @@ export const VideoPreviewStage: React.FC<VideoPreviewStageProps> = ({
   isMuted,
   isExporting,
   exportProgress,
+  exportStatusText,
   exportedVideoUrl,
   exportedExtension,
   onTogglePlay,
@@ -123,7 +125,8 @@ export const VideoPreviewStage: React.FC<VideoPreviewStageProps> = ({
             <div className="absolute inset-0 bg-[#0B0D12]/82 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center">
               <div className="w-full max-w-xs space-y-3">
                 <p className="font-display text-base font-semibold text-white">
-                  {isTrimmed ? "Merekam Potongan Video..." : "Merekam Video Klip..."}
+                  {exportStatusText ||
+                    (isTrimmed ? "Merekam Potongan Video MP4..." : "Merekam Video Klip MP4...")}
                 </p>
                 <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
                   <div

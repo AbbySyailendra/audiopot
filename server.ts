@@ -1,22 +1,15 @@
 import "dotenv/config";
 import express from "express";
 import fs from "fs/promises";
+import { createWriteStream } from "fs";
 import os from "os";
 import path from "path";
 import { execFile } from "child_process";
+import { pipeline } from "stream/promises";
 import { promisify } from "util";
 import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
-import {
-  createAdminInvoice,
-  createAdminUser,
-  deleteAdminInvoice,
-  deleteAdminUser,
-  getAdminDashboardData,
-  updateAdminInvoiceStatus,
-  updateAdminPlan,
-  updateAdminUser,
-} from "./database/adminStore.ts";
+import { Ytdl, Quality, parseVideoId } from "@distube/ytdl-core";
 
 const execFileAsync = promisify(execFile);
 
@@ -28,6 +21,11 @@ const PORT = Number(process.env.PORT) || 3000;
 function hasConfiguredGeminiKey(): boolean {
   const key = (process.env.GEMINI_API_KEY || "").trim();
   return Boolean(key && key !== "MY_GEMINI_API_KEY");
+}
+
+function hasConfiguredClaudeKey(): boolean {
+  const key = (process.env.ANTHROPIC_API_KEY || "").trim();
+  return Boolean(key && key !== "MY_ANTHROPIC_API_KEY");
 }
 
 function getGeminiClients() {
@@ -59,84 +57,64 @@ interface TranscribePayload {
   durationSec?: number;
   languageHint?: string;
   knownLyrics?: string;
-  engine?: "auto" | "server" | "whisper-local";
+  engine?: "gemini" | "claude";
 }
 
-function getAudioExt(fileName?: string, normalizedMime?: string): string {
-  const ext = (fileName || "").toLowerCase().split(".").pop() || "";
-  if (["mp3", "m4a", "wav", "ogg", "flac", "aac", "webm"].includes(ext)) {
-    return ext;
+function extractJsonObject(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    return fenced[1].trim();
   }
-  if (normalizedMime === "audio/mp4") return "m4a";
-  if (normalizedMime === "audio/wav") return "wav";
-  if (normalizedMime === "audio/ogg") return "ogg";
-  return "mp3";
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
 }
 
-async function tryLocalWhisperCli(params: {
-  audioBase64: string;
-  fileName?: string;
-  normalizedMime: string;
-  durationSec: number;
-  languageHint?: string;
-}): Promise<{
-  detectedLanguage: string;
-  mood: string;
-  estimatedBpm: number;
-  lines: ReturnType<typeof sanitizeLines>;
-} | null> {
-  const whisperBin = (process.env.WHISPER_CMD || "whisper").trim();
+const ALLOWED_YOUTUBE_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "m.youtube.com",
+  "music.youtube.com",
+  "youtu.be",
+]);
+
+function parseAllowedYouTubeUrl(rawInput: string): { videoId: string; canonicalUrl: string } | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
   try {
-    await execFileAsync(whisperBin, ["--help"], { timeout: 5000 });
+    parsed = new URL(trimmed);
   } catch {
     return null;
   }
-
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "audiopot-whisper-"));
-  const ext = getAudioExt(params.fileName, params.normalizedMime);
-  const inputFile = path.join(tmpDir, `track.${ext}`);
-  try {
-    const buf = Buffer.from(params.audioBase64, "base64");
-    await fs.writeFile(inputFile, buf);
-
-    const args = [
-      inputFile,
-      "--model",
-      (process.env.WHISPER_MODEL || "base").trim(),
-      "--output_format",
-      "json",
-      "--output_dir",
-      tmpDir,
-    ];
-    if (params.languageHint && params.languageHint !== "auto") {
-      args.push("--language", params.languageHint);
-    }
-
-    await execFileAsync(whisperBin, args, { timeout: 180_000, maxBuffer: 10 * 1024 * 1024 });
-
-    const jsonPath = path.join(tmpDir, "track.json");
-    const raw = await fs.readFile(jsonPath, "utf8");
-    const parsed = JSON.parse(raw) as {
-      language?: string;
-      segments?: Array<{ start?: number; end?: number; text?: string }>;
-    };
-
-    const rawLines: RawLyricLine[] = (parsed.segments || []).map((seg) => ({
-      startTime: Number(seg.start) || 0,
-      endTime: Number(seg.end) || (Number(seg.start) || 0) + 3,
-      text: (seg.text || "").trim(),
-      section: "",
-    }));
-
-    return {
-      detectedLanguage: parsed.language || params.languageHint || "Auto (Whisper CLI)",
-      mood: "cinematic",
-      estimatedBpm: 110,
-      lines: sanitizeLines(rawLines, params.durationSec),
-    };
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return null;
   }
+  if (!ALLOWED_YOUTUBE_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return null;
+  }
+  const videoId = parseVideoId(parsed.toString());
+  if (!videoId || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+    return null;
+  }
+  return {
+    videoId,
+    canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+  };
+}
+
+function sanitizeDownloadTitle(raw: string, fallback: string): string {
+  const cleaned = raw
+    .replace(/[\r\n\t\x00-\x1f\x7f]/g, " ")
+    .replace(/[<>:"/\\|?*]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  return cleaned || fallback;
 }
 
 function normalizeAudioMimeType(rawMime?: string, fileName?: string): string {
@@ -236,50 +214,281 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post("/api/transcribe", async (req, res) => {
+  app.get("/api/transcription-config", (_req, res) => {
+    res.json({
+      gemini: hasConfiguredGeminiKey(),
+      claude: hasConfiguredClaudeKey(),
+    });
+  });
+
+  app.post("/api/youtube-mp3", async (req, res) => {
+    const rawUrl = typeof req.body?.url === "string" ? req.body.url : "";
+    const validated = parseAllowedYouTubeUrl(rawUrl);
+    if (!validated) {
+      res.status(400).json({
+        error: "URL YouTube tidak valid. Tempel tautan seperti https://www.youtube.com/watch?v=... atau https://youtu.be/...",
+      });
+      return;
+    }
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "audiopot-yt-"));
+    const inputPath = path.join(tmpDir, "source.media");
+    const outputPath = path.join(tmpDir, "audio.mp3");
+
     try {
-      const body = req.body as TranscribePayload;
-      if (!body.audioBase64) {
-        res.status(400).json({ error: "Data audio tidak ditemukan." });
+      const ytdl = new Ytdl({ timeoutMs: 30_000 });
+      const info = await ytdl.getInfo(validated.canonicalUrl);
+      const details = info.videoDetails;
+
+      if (details.isLive || details.isUpcoming) {
+        res.status(422).json({
+          error: "Video siaran langsung (live) atau belum tayang belum didukung untuk diunduh ke MP3.",
+        });
         return;
       }
 
-      const normalizedMime = normalizeAudioMimeType(body.mimeType, body.fileName);
+      const maxDurationSec = 900; // 15 menit
+      if (details.lengthSeconds > maxDurationSec) {
+        res.status(422).json({
+          error: "Durasi video YouTube terlalu panjang (maksimal 15 menit).",
+        });
+        return;
+      }
+
+      const rawStream = ytdl.download(info, {
+        quality: Quality.HighestAudio,
+        filter: [{ hasAudio: true, hasVideo: false }, { hasAudio: true }],
+      });
+
+      await pipeline(rawStream, createWriteStream(inputPath));
+
+      await execFileAsync(
+        "ffmpeg",
+        [
+          "-y",
+          "-i",
+          inputPath,
+          "-vn",
+          "-c:a",
+          "libmp3lame",
+          "-b:a",
+          "192k",
+          "-ar",
+          "44100",
+          outputPath,
+        ],
+        { timeout: 180_000, maxBuffer: 10 * 1024 * 1024 }
+      );
+
+      const mp3Buffer = await fs.readFile(outputPath);
+      const safeTitle = sanitizeDownloadTitle(details.title || "", `youtube-${validated.videoId}`);
+      const safeArtist = sanitizeDownloadTitle(details.author?.name || "", "");
+
+      res.setHeader("Content-Type", "audio/mpeg");
+      res.setHeader("Content-Length", String(mp3Buffer.length));
+      res.setHeader("X-Audio-Title", encodeURIComponent(safeTitle));
+      if (safeArtist) {
+        res.setHeader("X-Audio-Artist", encodeURIComponent(safeArtist));
+      }
+      if (Number.isFinite(details.lengthSeconds) && details.lengthSeconds > 0) {
+        res.setHeader("X-Audio-Duration", String(Math.round(details.lengthSeconds)));
+      }
+      res.send(mp3Buffer);
+    } catch (error: unknown) {
+      console.error("YouTube MP3 import error:", error);
+      const rawMsg = error instanceof Error ? error.message : "";
+      const isBotOrBlocked = /bot|sign in|403|forbidden|blocked|age|private|unavailable|not found/i.test(
+        rawMsg
+      );
+      res.status(isBotOrBlocked ? 422 : 500).json({
+        error: isBotOrBlocked
+          ? "Video YouTube tidak dapat diunduh otomatis (kemungkinan privat, dibatasi wilayah/usia, atau terblokir proteksi YouTube). Coba tautan lain atau unggah file MP3 langsung."
+          : rawMsg || "Gagal mengunduh dan mengonversi audio YouTube ke MP3.",
+      });
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  app.post(
+    "/api/convert-mp4",
+    express.raw({ type: ["video/webm", "video/mp4", "application/octet-stream"], limit: "150mb" }),
+    async (req, res) => {
+      const body = req.body;
+      if (!Buffer.isBuffer(body) || body.length === 0) {
+        res.status(400).json({ error: "Data video tidak ditemukan atau kosong." });
+        return;
+      }
+
+      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "audiopot-mp4-"));
+      const contentType = String(req.headers["content-type"] || "").toLowerCase();
+      const inputExt = contentType.includes("mp4") ? "mp4" : "webm";
+      const inputPath = path.join(tmpDir, `input.${inputExt}`);
+      const outputPath = path.join(tmpDir, "output.mp4");
+
+      try {
+        await fs.writeFile(inputPath, body);
+        await execFileAsync(
+          "ffmpeg",
+          [
+            "-y",
+            "-i",
+            inputPath,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            outputPath,
+          ],
+          { timeout: 180_000, maxBuffer: 10 * 1024 * 1024 }
+        );
+
+        const mp4Buffer = await fs.readFile(outputPath);
+        res.setHeader("Content-Type", "video/mp4");
+        res.setHeader("Content-Length", String(mp4Buffer.length));
+        res.send(mp4Buffer);
+      } catch (error: unknown) {
+        console.error("MP4 conversion error:", error);
+        res.status(500).json({
+          error: "Gagal mengonversi video ke format MP4 di server. Pastikan ffmpeg tersedia.",
+        });
+      } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  );
+
+  app.post("/api/transcribe", async (req, res) => {
+    try {
+      const body = req.body as TranscribePayload;
+      const engine = body.engine === "claude" ? "claude" : "gemini";
       const durationSec =
         typeof body.durationSec === "number" && body.durationSec > 0
           ? Number(body.durationSec.toFixed(2))
           : 180;
 
-      const geminiAvailable = hasConfiguredGeminiKey();
-      const preferLocalWhisper =
-        body.engine === "whisper-local" ||
-        process.env.TRANSCRIPTION_PROVIDER === "whisper" ||
-        !geminiAvailable;
-
-      if (preferLocalWhisper) {
-        const whisperResult = await tryLocalWhisperCli({
-          audioBase64: body.audioBase64,
-          fileName: body.fileName,
-          normalizedMime,
-          durationSec,
-          languageHint: body.languageHint,
-        });
-
-        if (whisperResult) {
-          res.json(whisperResult);
-          return;
-        }
-
-        if (!geminiAvailable) {
-          res.status(422).json({
-            code: "NO_SERVER_ENGINE",
+      if (engine === "claude") {
+        if (!hasConfiguredClaudeKey()) {
+          res.status(503).json({
+            code: "NO_CLAUDE_KEY",
             error:
-              "GEMINI_API_KEY dan Whisper CLI lokal belum tersedia di server. Gunakan mode Whisper AI (Tanpa API Key) di browser.",
+              "ANTHROPIC_API_KEY belum diatur di server. Tambahkan ANTHROPIC_API_KEY pada Settings > Secrets / environment server untuk memakai Claude API.",
           });
           return;
         }
+
+        const referenceLyrics = body.knownLyrics?.trim() || "";
+        if (!referenceLyrics) {
+          res.status(422).json({
+            code: "CLAUDE_REQUIRES_LYRICS",
+            error:
+              "Claude API memerlukan teks pada bagian 'Lirik Referensi' untuk menyusun & menyinkronkan timestamp baris lirik. Untuk ekstraksi langsung dari audio, pilih Gemini API.",
+          });
+          return;
+        }
+
+        const claudeModel = (process.env.CLAUDE_MODEL || "claude-sonnet-4-20250514").trim();
+        const claudeLangInstruction =
+          body.languageHint && body.languageHint !== "auto"
+            ? `Expected primary vocal language: ${body.languageHint}.`
+            : "Detect the original language(s) accurately. Do NOT translate lyrics.";
+
+        const claudePrompt = `You are a precision lyric timing and song structure engine for a music video clip (total duration: ${durationSec} seconds).
+${claudeLangInstruction}
+Take the user's reference lyrics below, break them into cinematic musical lines (3 to 10 words per line), tag each line's song section when clear (Verse 1, Chorus, Pre-Chorus, Bridge, Outro), and assign realistic sequential startTime and endTime values in seconds strictly within 0 and ${durationSec}.
+
+Return ONLY valid JSON matching this exact shape:
+{
+  "detectedLanguage": "string",
+  "mood": "string",
+  "estimatedBpm": number,
+  "lines": [
+    { "startTime": number, "endTime": number, "text": "string", "section": "string" }
+  ]
+}
+
+Reference lyrics:
+"""
+${referenceLyrics}
+"""`;
+
+        const claudeRes = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-api-key": process.env.ANTHROPIC_API_KEY as string,
+            "anthropic-version": "2023-06-01",
+          },
+          body: JSON.stringify({
+            model: claudeModel,
+            max_tokens: 4096,
+            system:
+              "You are a music video lyric synchronization assistant. Respond strictly with valid JSON and no extra commentary.",
+            messages: [{ role: "user", content: claudePrompt }],
+          }),
+        });
+
+        const claudePayload = (await claudeRes.json()) as {
+          error?: { message?: string };
+          content?: Array<{ type?: string; text?: string }>;
+        };
+
+        if (!claudeRes.ok) {
+          res.status(claudeRes.status).json({
+            error: claudePayload.error?.message || "Permintaan ke Claude API gagal.",
+          });
+          return;
+        }
+
+        const textBlock = (claudePayload.content || [])
+          .filter((b) => b.type === "text" && typeof b.text === "string")
+          .map((b) => b.text)
+          .join("\n");
+
+        const parsedClaude = JSON.parse(extractJsonObject(textBlock)) as {
+          detectedLanguage?: string;
+          mood?: string;
+          estimatedBpm?: number;
+          lines?: RawLyricLine[];
+        };
+
+        const rawLines = Array.isArray(parsedClaude?.lines) ? parsedClaude.lines : [];
+        res.json({
+          detectedLanguage: parsedClaude?.detectedLanguage || "Auto (Claude)",
+          mood: parsedClaude?.mood || "cinematic",
+          estimatedBpm: Math.round(Number(parsedClaude?.estimatedBpm) || 110),
+          lines: sanitizeLines(rawLines, durationSec),
+        });
+        return;
       }
 
+      if (!body.audioBase64) {
+        res.status(400).json({ error: "Data audio tidak ditemukan." });
+        return;
+      }
+
+      if (!hasConfiguredGeminiKey()) {
+        res.status(503).json({
+          code: "NO_GEMINI_KEY",
+          error:
+            "GEMINI_API_KEY belum diatur di server. Silakan periksa API key pada Settings > Secrets.",
+        });
+        return;
+      }
+
+      const normalizedMime = normalizeAudioMimeType(body.mimeType, body.fileName);
       const { ai, audioAi } = getGeminiClients();
 
       const knownLyricsSection = body.knownLyrics?.trim()
@@ -292,7 +501,7 @@ async function startServer() {
           : "Detect the original language(s) accurately (could be Indonesian, English, Japanese, Korean, or mixed). Do NOT translate lyrics.";
 
       const prompt = `Listen carefully to the entire uploaded song audio (total duration: ${durationSec} seconds).
-Your job is to act as a precision Whisper-grade lyric transcription and timestamp synchronization engine for a music video clip.
+Your job is to act as a precision lyric transcription and timestamp synchronization engine for a music video clip.
 
 Requirements:
 1. ${languageSection}
@@ -411,152 +620,6 @@ Requirements:
       const message =
         error instanceof Error ? error.message : "Gagal memproses transkripsi audio.";
       res.status(500).json({ error: message });
-    }
-  });
-
-  // Admin: User Management & Billing Endpoints (MySQL when configured, local fallback otherwise)
-  app.get("/api/admin/dashboard", async (_req, res) => {
-    try {
-      const data = await getAdminDashboardData();
-      res.json(data);
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Gagal memuat data admin.";
-      res.status(500).json({ error: message });
-    }
-  });
-
-  app.post("/api/admin/users", async (req, res) => {
-    try {
-      const { fullName, email, role, status, planId } = req.body as {
-        fullName?: string;
-        email?: string;
-        role?: "admin" | "user";
-        status?: "active" | "suspended" | "pending";
-        planId?: number;
-      };
-      if (!fullName?.trim() || !email?.trim()) {
-        res.status(400).json({ error: "Nama lengkap dan email wajib diisi." });
-        return;
-      }
-      await createAdminUser({
-        fullName,
-        email,
-        role: role === "admin" ? "admin" : "user",
-        status: status === "suspended" || status === "pending" ? status : "active",
-        planId: Number(planId) || 1,
-      });
-      res.json(await getAdminDashboardData());
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Gagal menambah pengguna.";
-      res.status(400).json({ error: message });
-    }
-  });
-
-  app.patch("/api/admin/users/:id", async (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      if (!Number.isFinite(id)) {
-        res.status(400).json({ error: "ID pengguna tidak valid." });
-        return;
-      }
-      await updateAdminUser(id, req.body);
-      res.json(await getAdminDashboardData());
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Gagal memperbarui pengguna.";
-      res.status(400).json({ error: message });
-    }
-  });
-
-  app.delete("/api/admin/users/:id", async (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      if (!Number.isFinite(id)) {
-        res.status(400).json({ error: "ID pengguna tidak valid." });
-        return;
-      }
-      await deleteAdminUser(id);
-      res.json(await getAdminDashboardData());
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Gagal menghapus pengguna.";
-      res.status(400).json({ error: message });
-    }
-  });
-
-  app.post("/api/admin/invoices", async (req, res) => {
-    try {
-      const { userId, planId, amount, paymentMethod, status, dueDate, notes } = req.body as {
-        userId?: number;
-        planId?: number;
-        amount?: number;
-        paymentMethod?: string;
-        status?: "paid" | "pending" | "failed" | "refunded";
-        dueDate?: string;
-        notes?: string;
-      };
-      if (!userId || !planId) {
-        res.status(400).json({ error: "Pengguna dan paket wajib dipilih." });
-        return;
-      }
-      await createAdminInvoice({
-        userId: Number(userId),
-        planId: Number(planId),
-        amount: Math.max(0, Number(amount) || 0),
-        paymentMethod: paymentMethod || "QRIS",
-        status:
-          status === "paid" || status === "failed" || status === "refunded" ? status : "pending",
-        dueDate: dueDate || new Date().toISOString().slice(0, 10),
-        notes,
-      });
-      res.json(await getAdminDashboardData());
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Gagal membuat invoice.";
-      res.status(400).json({ error: message });
-    }
-  });
-
-  app.patch("/api/admin/invoices/:id", async (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      const { status } = req.body as { status?: "paid" | "pending" | "failed" | "refunded" };
-      if (!Number.isFinite(id) || !status) {
-        res.status(400).json({ error: "Data invoice tidak valid." });
-        return;
-      }
-      await updateAdminInvoiceStatus(id, status);
-      res.json(await getAdminDashboardData());
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Gagal mengubah status invoice.";
-      res.status(400).json({ error: message });
-    }
-  });
-
-  app.delete("/api/admin/invoices/:id", async (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      if (!Number.isFinite(id)) {
-        res.status(400).json({ error: "ID invoice tidak valid." });
-        return;
-      }
-      await deleteAdminInvoice(id);
-      res.json(await getAdminDashboardData());
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Gagal menghapus invoice.";
-      res.status(400).json({ error: message });
-    }
-  });
-
-  app.patch("/api/admin/plans/:id", async (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      if (!Number.isFinite(id)) {
-        res.status(400).json({ error: "ID paket tidak valid." });
-        return;
-      }
-      await updateAdminPlan(id, req.body);
-      res.json(await getAdminDashboardData());
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Gagal memperbarui paket.";
-      res.status(400).json({ error: message });
     }
   });
 

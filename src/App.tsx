@@ -5,18 +5,15 @@ import { VideoPreviewStage } from "./components/VideoPreviewStage";
 import { LyricEditorPanel } from "./components/LyricEditorPanel";
 import { VisualInspector } from "./components/VisualInspector";
 import { DocumentationPage } from "./components/DocumentationPage";
-import { AdminPage } from "./components/AdminPage";
 import { LyricVideoRenderer } from "./engine/canvasRenderer";
 import { ASPECT_DIMENSIONS } from "./engine/themes";
 import type { LyricLine, TranscriptionResult, VisualConfig } from "./types/studio";
 import { buildWordsForLine, parseLrcOrPlainLyrics } from "./utils/lrcParser";
 import { createDemoTrackWavBlob, DEMO_COVER_URL, DEMO_LYRICS } from "./utils/audioDemo";
-import { transcribeWithBrowserWhisper } from "./utils/browserWhisper";
 
 function getInitialStepFromPath(): StudioStep {
   if (typeof window === "undefined") return "upload";
   const normalized = window.location.pathname.replace(/\/+$/, "").toLowerCase();
-  if (normalized === "/admin-panel") return "admin";
   if (normalized === "/dokumentasi" || normalized === "/docs") return "docs";
   return "upload";
 }
@@ -103,12 +100,43 @@ export default function App() {
   const [volume, setVolume] = useState<number>(0.85);
   const [isMuted, setIsMuted] = useState<boolean>(false);
 
-  const [transcriptionEngine, setTranscriptionEngine] = useState<TranscriptionEngine>("auto");
+  const [transcriptionEngine, setTranscriptionEngine] = useState<TranscriptionEngine>("gemini");
+  const [availableEngines, setAvailableEngines] = useState<{ gemini: boolean; claude: boolean }>({
+    gemini: false,
+    claude: false,
+  });
+  const [isImportingYoutube, setIsImportingYoutube] = useState<boolean>(false);
+  const [youtubeError, setYoutubeError] = useState<string | null>(null);
   const [languageHint, setLanguageHint] = useState<string>("auto");
   const [knownLyrics, setKnownLyrics] = useState<string>("");
   const [isTranscribing, setIsTranscribing] = useState<boolean>(false);
   const [transcriptionProgress, setTranscriptionProgress] = useState<string | null>(null);
   const [transcriptionError, setTranscriptionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/transcription-config")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((cfg: { gemini?: boolean; claude?: boolean } | null) => {
+        if (!active || !cfg) return;
+        const next = {
+          gemini: Boolean(cfg.gemini),
+          claude: Boolean(cfg.claude),
+        };
+        setAvailableEngines(next);
+        if (next.gemini && !next.claude) {
+          setTranscriptionEngine("gemini");
+        } else if (next.claude && !next.gemini) {
+          setTranscriptionEngine("claude");
+        } else if (next.gemini && next.claude) {
+          setTranscriptionEngine("gemini");
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [config, setConfig] = useState<VisualConfig>({
@@ -120,6 +148,9 @@ export default function App() {
     songTitle: "",
     artistName: "",
     coverArtUrl: null,
+    backgroundImageUrl: null,
+    backgroundOverlayOpacity: 0.45,
+    backgroundBlur: 0,
     showTitleCard: true,
     showSpectrum: true,
     particleIntensity: 0.7,
@@ -128,8 +159,9 @@ export default function App() {
 
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number>(0);
+  const [exportStatusText, setExportStatusText] = useState<string | null>(null);
   const [exportedVideoUrl, setExportedVideoUrl] = useState<string | null>(null);
-  const [exportedExtension, setExportedExtension] = useState<string>("webm");
+  const [exportedExtension, setExportedExtension] = useState<string>("mp4");
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadSectionRef = useRef<HTMLDivElement | null>(null);
@@ -323,53 +355,38 @@ export default function App() {
       try {
         let data: TranscriptionResult | null = null;
 
-        if (transcriptionEngine === "whisper-browser") {
-          data = await transcribeWithBrowserWhisper({
-            file: targetFile,
+        setTranscriptionProgress(
+          transcriptionEngine === "claude"
+            ? "Memproses lirik dengan Claude API..."
+            : "Mentranskrip audio dengan Gemini API..."
+        );
+
+        const audioBase64 =
+          transcriptionEngine === "gemini" ? await fileToBase64(targetFile) : undefined;
+
+        const res = await fetch("/api/transcribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            audioBase64,
+            mimeType: targetFile.type,
+            fileName: targetFile.name,
             durationSec: targetDuration,
             languageHint,
-            onProgress: (status) => setTranscriptionProgress(status),
-          });
-        } else {
-          setTranscriptionProgress("Menganalisis audio di server...");
-          const audioBase64 = await fileToBase64(targetFile);
-          const res = await fetch("/api/transcribe", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              audioBase64,
-              mimeType: targetFile.type,
-              fileName: targetFile.name,
-              durationSec: targetDuration,
-              languageHint,
-              knownLyrics,
-              engine: transcriptionEngine === "server" ? "server" : "auto",
-            }),
-          });
+            knownLyrics,
+            engine: transcriptionEngine,
+          }),
+        });
 
-          const serverData = (await res.json()) as TranscriptionResult & {
-            error?: string;
-            code?: string;
-          };
+        const serverData = (await res.json()) as TranscriptionResult & {
+          error?: string;
+          code?: string;
+        };
 
-          if (!res.ok) {
-            if (
-              transcriptionEngine === "auto" &&
-              (serverData.code === "NO_SERVER_ENGINE" || res.status === 422)
-            ) {
-              data = await transcribeWithBrowserWhisper({
-                file: targetFile,
-                durationSec: targetDuration,
-                languageHint,
-                onProgress: (status) => setTranscriptionProgress(status),
-              });
-            } else {
-              throw new Error(serverData.error || "Gagal mentranskrip audio.");
-            }
-          } else {
-            data = serverData;
-          }
+        if (!res.ok) {
+          throw new Error(serverData.error || "Gagal mentranskrip audio.");
         }
+        data = serverData;
 
         if (data && Array.isArray(data.lines) && data.lines.length > 0) {
           setLyrics(data.lines);
@@ -397,7 +414,7 @@ export default function App() {
   );
 
   const handleFileSelected = useCallback(
-    async (file: File) => {
+    async (file: File, metaOverride?: { title?: string; artist?: string; skipTranscribe?: boolean }) => {
       if (isExporting) return;
 
       if (audioElRef.current) {
@@ -416,7 +433,9 @@ export default function App() {
 
       const newUrl = URL.createObjectURL(file);
       const ext = file.name.split(".").pop()?.toUpperCase() || "AUDIO";
-      const { title, artist } = parseTitleAndArtist(file.name);
+      const parsed = parseTitleAndArtist(file.name);
+      const title = metaOverride?.title || parsed.title;
+      const artist = metaOverride?.artist ?? parsed.artist;
       const detectedDuration = await probeAudioDuration(newUrl);
 
       setAudioUrl(newUrl);
@@ -428,15 +447,57 @@ export default function App() {
       setTrimEnd(detectedDuration);
       setLyrics([]);
       setTranscriptionError(null);
+      setYoutubeError(null);
       setConfig((prev) => ({
         ...prev,
         songTitle: title,
         artistName: artist,
       }));
 
-      await runTranscription(file, detectedDuration);
+      if (!metaOverride?.skipTranscribe) {
+        await runTranscription(file, detectedDuration);
+      }
     },
     [audioUrl, exportedVideoUrl, isExporting, runTranscription]
+  );
+
+  const handleImportYoutube = useCallback(
+    async (url: string) => {
+      if (isExporting || isImportingYoutube) return;
+      setIsImportingYoutube(true);
+      setYoutubeError(null);
+      setTranscriptionError(null);
+      try {
+        const res = await fetch("/api/youtube-mp3", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url }),
+        });
+
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errData.error || "Gagal mengunduh audio dari YouTube.");
+        }
+
+        const rawTitle = res.headers.get("X-Audio-Title");
+        const rawArtist = res.headers.get("X-Audio-Artist");
+        const title = rawTitle ? decodeURIComponent(rawTitle) : "YouTube Audio";
+        const artist = rawArtist ? decodeURIComponent(rawArtist) : "";
+        const safeFileName = `${title}.mp3`.replace(/[<>:"/\\|?*]+/g, " ").trim();
+
+        const mp3Blob = await res.blob();
+        const mp3File = new File([mp3Blob], safeFileName, { type: "audio/mpeg" });
+
+        await handleFileSelected(mp3File, { title, artist });
+      } catch (err: unknown) {
+        setYoutubeError(
+          err instanceof Error ? err.message : "Terjadi kesalahan saat mengimpor URL YouTube."
+        );
+      } finally {
+        setIsImportingYoutube(false);
+      }
+    },
+    [handleFileSelected, isExporting, isImportingYoutube]
   );
 
   const handleLoadDemo = useCallback(async () => {
@@ -498,11 +559,7 @@ export default function App() {
       setActiveStep(step);
       setHighlightTrim(false);
 
-      if (step !== "admin" && window.location.pathname.toLowerCase().startsWith("/admin-panel")) {
-        window.history.pushState({}, "", "/");
-      }
-
-      if (step === "docs" || step === "admin") {
+      if (step === "docs") {
         window.scrollTo({ top: 0, behavior: "smooth" });
         return;
       }
@@ -630,6 +687,8 @@ export default function App() {
     exportCanceledRef.current = false;
     setIsExporting(true);
     setExportProgress(0);
+    setExportStatusText("Merekam Video Klip MP4...");
+    setExportedExtension("mp4");
 
     audioEl.pause();
     await seekAudioTo(audioEl, trimStart);
@@ -643,14 +702,15 @@ export default function App() {
     ]);
 
     const candidateMimes = [
+      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+      "video/mp4;codecs=avc1,mp4a",
+      "video/mp4",
       "video/webm;codecs=vp9,opus",
       "video/webm;codecs=vp8,opus",
       "video/webm",
-      "video/mp4",
     ];
     const mimeType = candidateMimes.find((m) => MediaRecorder.isTypeSupported(m)) || "";
-    const ext = mimeType.includes("mp4") ? "mp4" : "webm";
-    setExportedExtension(ext);
+    const isNativeMp4 = mimeType.includes("mp4");
 
     const chunks: BlobPart[] = [];
     const recorder = new MediaRecorder(combinedStream, {
@@ -665,26 +725,63 @@ export default function App() {
       }
     };
 
-    recorder.onstop = () => {
+    recorder.onstop = async () => {
       canvasStream.getTracks().forEach((track) => track.stop());
-      setIsExporting(false);
       setIsPlaying(false);
 
       if (exportCanceledRef.current || chunks.length === 0) {
+        setIsExporting(false);
+        setExportStatusText(null);
         return;
       }
 
-      const blob = new Blob(chunks, { type: mimeType || `video/${ext}` });
-      const url = URL.createObjectURL(blob);
+      const rawBlob = new Blob(chunks, { type: mimeType || "video/webm" });
+      let finalBlob: Blob = rawBlob;
+      let finalExt = "mp4";
+
+      if (!isNativeMp4) {
+        try {
+          setExportStatusText("Mengonversi video ke MP4...");
+          setExportProgress(0.99);
+          const convertRes = await fetch("/api/convert-mp4", {
+            method: "POST",
+            headers: {
+              "Content-Type": rawBlob.type || "video/webm",
+            },
+            body: rawBlob,
+          });
+          if (!convertRes.ok) {
+            const errJson = (await convertRes.json().catch(() => ({}))) as { error?: string };
+            throw new Error(errJson.error || "Gagal mengonversi ke MP4.");
+          }
+          finalBlob = await convertRes.blob();
+          finalExt = "mp4";
+        } catch (err: unknown) {
+          console.error("MP4 conversion failed:", err);
+          setTranscriptionError(
+            err instanceof Error
+              ? err.message
+              : "Gagal mengonversi rekaman ke MP4 di server."
+          );
+          setIsExporting(false);
+          setExportStatusText(null);
+          return;
+        }
+      }
+
+      const url = URL.createObjectURL(finalBlob);
+      setExportedExtension(finalExt);
       setExportedVideoUrl(url);
       setExportProgress(1);
+      setIsExporting(false);
+      setExportStatusText(null);
 
       const safeName = (configRef.current.songTitle || "audiopot-video")
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-");
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${safeName}.${ext}`;
+      a.download = `${safeName}.${finalExt}`;
       a.click();
     };
 
@@ -707,6 +804,7 @@ export default function App() {
       mediaRecorderRef.current.stop();
     }
     setIsExporting(false);
+    setExportStatusText(null);
     setIsPlaying(false);
   }, []);
 
@@ -914,11 +1012,6 @@ export default function App() {
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
         {activeStep === "docs" ? (
           <DocumentationPage onBackToStudio={() => handleSelectStep("upload")} />
-        ) : activeStep === "admin" ? (
-          <AdminPage
-            onBackToStudio={() => handleSelectStep("upload")}
-            onOpenDocs={() => handleSelectStep("docs")}
-          />
         ) : (
           <>
             <div ref={uploadSectionRef}>
@@ -931,12 +1024,16 @@ export default function App() {
                 transcriptionProgress={transcriptionProgress}
                 transcriptionError={transcriptionError}
                 transcriptionEngine={transcriptionEngine}
+                showEngineSelector={availableEngines.gemini && availableEngines.claude}
                 onTranscriptionEngineChange={setTranscriptionEngine}
                 languageHint={languageHint}
                 onLanguageHintChange={setLanguageHint}
                 knownLyrics={knownLyrics}
                 onKnownLyricsChange={setKnownLyrics}
                 onFileSelected={handleFileSelected}
+                onImportYoutube={handleImportYoutube}
+                isImportingYoutube={isImportingYoutube}
+                youtubeError={youtubeError}
                 onTranscribe={() => {
                   if (audioFile) {
                     runTranscription(audioFile, duration || 180);
@@ -965,6 +1062,7 @@ export default function App() {
                 isMuted={isMuted}
                 isExporting={isExporting}
                 exportProgress={exportProgress}
+                exportStatusText={exportStatusText}
                 exportedVideoUrl={exportedVideoUrl}
                 exportedExtension={exportedExtension}
                 onTogglePlay={handleTogglePlay}

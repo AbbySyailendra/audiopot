@@ -50,6 +50,9 @@ export interface VisualConfig {
   songTitle: string;
   artistName: string;
   coverArtUrl: string | null;
+  backgroundImageUrl: string | null;
+  backgroundOverlayOpacity: number; // 0 to 0.85
+  backgroundBlur: number; // 0 to 24 px
   showTitleCard: boolean;
   showSpectrum: boolean;
   particleIntensity: number; // 0 to 1
@@ -61,57 +64,5 @@ export interface TranscriptionResult {
   mood: string;
   estimatedBpm: number;
   lines: LyricLine[];
-}
-
-export type UserRole = "admin" | "user";
-export type UserStatus = "active" | "suspended" | "pending";
-export type InvoiceStatus = "paid" | "pending" | "failed" | "refunded";
-
-export interface AdminPlan {
-  id: number;
-  code: string;
-  name: string;
-  priceMonthly: number;
-  transcriptionQuotaMins: number;
-  maxExportResolution: string;
-  features: string[];
-}
-
-export interface AdminUser {
-  id: number;
-  fullName: string;
-  email: string;
-  role: UserRole;
-  status: UserStatus;
-  planId: number;
-  planName: string;
-  quotaMins: number;
-  minutesUsed: number;
-  lastLoginAt: string | null;
-  createdAt: string;
-}
-
-export interface AdminInvoice {
-  id: number;
-  invoiceNumber: string;
-  userId: number;
-  userName: string;
-  userEmail: string;
-  planId: number;
-  planName: string;
-  amount: number;
-  currency: string;
-  paymentMethod: string;
-  status: InvoiceStatus;
-  paidAt: string | null;
-  dueDate: string;
-  notes: string | null;
-  createdAt: string;
-}
-
-export interface AdminDashboardData {
-  plans: AdminPlan[];
-  users: AdminUser[];
-  invoices: AdminInvoice[];
 }
 

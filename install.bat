@@ -52,18 +52,9 @@ if exist ".env" (
 )
 
 echo.
-echo [1/4] Membuat file .env dari .env.example...
+echo [1/3] Membuat file .env dari .env.example...
 copy /y ".env.example" ".env" >nul
-echo.
-echo [Opsional] Masukkan GEMINI_API_KEY jika ingin memakai Gemini Cloud AI.
-echo Tekan ENTER langsung jika ingin memakai Whisper AI tanpa API Key.
-set /p "USER_API_KEY=GEMINI_API_KEY: "
-if not "!USER_API_KEY!"=="" (
-    powershell -Command "(Get-Content '.env') -replace 'MY_GEMINI_API_KEY', '!USER_API_KEY!' | Set-Content '.env'"
-    echo [OK] GEMINI_API_KEY berhasil disimpan ke .env.
-) else (
-    echo [Info] File .env dibuat. Aplikasi siap memakai Whisper AI tanpa API Key.
-)
+echo [Info] File .env dibuat. Isi GEMINI_API_KEY dan/atau ANTHROPIC_API_KEY di dalamnya bila diperlukan.
 
 :step_npm
 :: 3. Install seluruh dependensi npm
@@ -81,48 +72,10 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-:: 4. Impor otomatis database/audiopot.sql ke MySQL Laragon
-echo.
-echo [3/4] Menyiapkan database MySQL dari database\audiopot.sql...
-if exist "config.php" (
-    echo [OK] File config.php ditemukan.
-) else (
-    echo [PERINGATAN] File config.php tidak ditemukan di folder proyek.
-)
-
-node database\import-sql.mjs
-if %errorlevel% neq 0 (
-    echo [Info] MySQL Laragon belum aktif atau kredensial .env berbeda.
-    echo        Nyalakan MySQL di Laragon lalu impor database\audiopot.sql lewat phpMyAdmin,
-    echo        atau jalankan setup-database.bat kapan saja.
-)
-
-:: 5. Deteksi / instalasi opsional Whisper CLI lokal (Python pip)
-where whisper >nul 2>nul
-if %errorlevel% equ 0 (
-    echo [OK] Whisper CLI lokal sudah terpasang di sistem.
-    goto :step_build
-)
-
-where pip >nul 2>nul
-if %errorlevel% neq 0 goto :step_build
-
-echo.
-echo [Opsional] Python pip terdeteksi. Whisper AI sudah langsung jalan di browser tanpa API Key.
-set /p "INSTALL_WHISPER=Pasang juga Whisper CLI lokal di server lewat pip? [y/N]: "
-if /i "!INSTALL_WHISPER!"=="y" (
-    echo [Info] Memasang openai-whisper lewat pip...
-    pip install -U openai-whisper
-    where ffmpeg >nul 2>nul
-    if %errorlevel% neq 0 (
-        echo [Info] Pastikan ffmpeg juga terpasang agar Whisper CLI lokal dapat membaca MP3/M4A.
-    )
-)
-
 :step_build
 :: 6. Build produksi untuk memastikan aplikasi siap dijalankan
 echo.
-echo [4/4] Memeriksa kompilasi aplikasi (npm run build)...
+echo [3/3] Memeriksa kompilasi aplikasi (npm run build)...
 call npm run build
 if %errorlevel% neq 0 (
     echo.
@@ -135,8 +88,6 @@ echo.
 echo ========================================================
 echo   Instalasi Selesai! Menjalankan Audiopot di port 3000...
 echo   - Studio Utama : http://localhost:3000
-echo   - Admin Panel  : http://localhost:3000/admin-panel
-echo   - Koneksi PHP  : config.php + database\audiopot.sql
 echo   Tekan Ctrl+C di jendela ini untuk menghentikan server.
 echo ========================================================
 echo.
