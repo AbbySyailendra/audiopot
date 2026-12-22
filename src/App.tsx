@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { StudioHeader, type StudioStep } from "./components/StudioHeader";
+import { StudioHeader, type ExportResolution, type StudioStep } from "./components/StudioHeader";
 import { AudioUploadCard, type TranscriptionEngine } from "./components/AudioUploadCard";
 import { VideoPreviewStage } from "./components/VideoPreviewStage";
 import { LyricEditorPanel } from "./components/LyricEditorPanel";
@@ -160,6 +160,8 @@ export default function App() {
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number>(0);
   const [exportStatusText, setExportStatusText] = useState<string | null>(null);
+  const [exportResolution, setExportResolution] = useState<ExportResolution>("720p");
+  const [exportedResolution, setExportedResolution] = useState<ExportResolution>("720p");
   const [exportedVideoUrl, setExportedVideoUrl] = useState<string | null>(null);
   const [exportedExtension, setExportedExtension] = useState<string>("mp4");
 
@@ -694,9 +696,25 @@ export default function App() {
     }
 
     exportCanceledRef.current = false;
+    const targetResolution = exportResolution;
+    const targetAspect = configRef.current.aspectRatio;
+    const dims = ASPECT_DIMENSIONS[targetAspect];
+    const targetDims =
+      targetResolution === "480p"
+        ? targetAspect === "16:9"
+          ? { width: 854, height: 480 }
+          : targetAspect === "9:16"
+          ? { width: 480, height: 854 }
+          : { width: 480, height: 480 }
+        : targetAspect === "16:9"
+        ? { width: 1280, height: 720 }
+        : targetAspect === "9:16"
+        ? { width: 720, height: 1280 }
+        : { width: 720, height: 720 };
+
     setIsExporting(true);
     setExportProgress(0);
-    setExportStatusText("Merekam Video Klip MP4...");
+    setExportStatusText(`Merekam Video Klip MP4 (${targetResolution})...`);
     setExportedExtension("mp4");
 
     audioEl.pause();
@@ -720,11 +738,12 @@ export default function App() {
     ];
     const mimeType = candidateMimes.find((m) => MediaRecorder.isTypeSupported(m)) || "";
     const isNativeMp4 = mimeType.includes("mp4");
+    const needsResize = dims.width !== targetDims.width || dims.height !== targetDims.height;
 
     const chunks: BlobPart[] = [];
     const recorder = new MediaRecorder(combinedStream, {
       ...(mimeType ? { mimeType } : {}),
-      videoBitsPerSecond: 6_000_000,
+      videoBitsPerSecond: targetResolution === "480p" ? 2_500_000 : 5_000_000,
     });
     mediaRecorderRef.current = recorder;
 
@@ -746,13 +765,17 @@ export default function App() {
 
       const rawBlob = new Blob(chunks, { type: mimeType || "video/webm" });
       let finalBlob: Blob = rawBlob;
-      let finalExt = "mp4";
+      const finalExt = "mp4";
 
-      if (!isNativeMp4) {
+      if (!isNativeMp4 || needsResize) {
         try {
-          setExportStatusText("Mengonversi video ke MP4...");
+          setExportStatusText(`Mengonversi video ke MP4 ${targetResolution}...`);
           setExportProgress(0.99);
-          const convertRes = await fetch("/api/convert-mp4", {
+          const query = new URLSearchParams({
+            resolution: targetResolution,
+            aspect: targetAspect,
+          });
+          const convertRes = await fetch(`/api/convert-mp4?${query.toString()}`, {
             method: "POST",
             headers: {
               "Content-Type": rawBlob.type || "video/webm",
@@ -764,7 +787,6 @@ export default function App() {
             throw new Error(errJson.error || "Gagal mengonversi ke MP4.");
           }
           finalBlob = await convertRes.blob();
-          finalExt = "mp4";
         } catch (err: unknown) {
           console.error("MP4 conversion failed:", err);
           setTranscriptionError(
@@ -780,6 +802,7 @@ export default function App() {
 
       const url = URL.createObjectURL(finalBlob);
       setExportedExtension(finalExt);
+      setExportedResolution(targetResolution);
       setExportedVideoUrl(url);
       setExportProgress(1);
       setIsExporting(false);
@@ -790,7 +813,7 @@ export default function App() {
         .replace(/[^a-z0-9]+/g, "-");
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${safeName}.${finalExt}`;
+      a.download = `${safeName}-${targetResolution}.${finalExt}`;
       a.click();
     };
 
@@ -802,7 +825,7 @@ export default function App() {
       exportCanceledRef.current = true;
       recorder.stop();
     }
-  }, [activeStep, audioUrl, ensureAudioGraph, exportedVideoUrl, isExporting, trimStart]);
+  }, [activeStep, audioUrl, ensureAudioGraph, exportResolution, exportedVideoUrl, isExporting, trimStart]);
 
   const handleCancelExport = useCallback(() => {
     exportCanceledRef.current = true;
@@ -989,6 +1012,8 @@ export default function App() {
         activeStep={activeStep}
         onSelectStep={handleSelectStep}
         onExportVideo={handleExportVideo}
+        exportResolution={exportResolution}
+        onExportResolutionChange={setExportResolution}
         hasAudio={Boolean(audioUrl)}
         isExporting={isExporting}
         isTrimmed={isTrimmed}
@@ -1076,6 +1101,7 @@ export default function App() {
                 exportStatusText={exportStatusText}
                 exportedVideoUrl={exportedVideoUrl}
                 exportedExtension={exportedExtension}
+                exportedResolution={exportedResolution}
                 onTogglePlay={handleTogglePlay}
                 onSeek={handleSeek}
                 onRestart={handleRestart}

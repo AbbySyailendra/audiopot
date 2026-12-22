@@ -310,6 +310,19 @@ async function startServer() {
     }
   });
 
+  const MP4_EXPORT_DIMENSIONS: Record<"480p" | "720p", Record<"16:9" | "9:16" | "1:1", { width: number; height: number }>> = {
+    "480p": {
+      "16:9": { width: 854, height: 480 },
+      "9:16": { width: 480, height: 854 },
+      "1:1": { width: 480, height: 480 },
+    },
+    "720p": {
+      "16:9": { width: 1280, height: 720 },
+      "9:16": { width: 720, height: 1280 },
+      "1:1": { width: 720, height: 720 },
+    },
+  };
+
   app.post(
     "/api/convert-mp4",
     express.raw({ type: ["video/webm", "video/mp4", "application/octet-stream"], limit: "150mb" }),
@@ -319,6 +332,19 @@ async function startServer() {
         res.status(400).json({ error: "Data video tidak ditemukan atau kosong." });
         return;
       }
+
+      const rawRes = typeof req.query.resolution === "string" ? req.query.resolution.trim() : "720p";
+      const resolution: "480p" | "720p" = rawRes === "480p" ? "480p" : "720p";
+      const rawAspect = typeof req.query.aspect === "string" ? req.query.aspect.trim() : "";
+      const aspect: "16:9" | "9:16" | "1:1" | null =
+        rawAspect === "16:9" || rawAspect === "9:16" || rawAspect === "1:1" ? rawAspect : null;
+
+      const scaleFilter = aspect
+        ? `scale=${MP4_EXPORT_DIMENSIONS[resolution][aspect].width}:${MP4_EXPORT_DIMENSIONS[resolution][aspect].height}:flags=lanczos`
+        : resolution === "480p"
+        ? "scale='if(gt(iw,ih),854,480)':'if(gt(iw,ih),480,if(eq(iw,ih),480,854))':flags=lanczos"
+        : "scale='if(gt(iw,ih),1280,720)':'if(gt(iw,ih),720,if(eq(iw,ih),720,1280))':flags=lanczos";
+      const crf = resolution === "480p" ? "24" : "22";
 
       const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "audiopot-mp4-"));
       const contentType = String(req.headers["content-type"] || "").toLowerCase();
@@ -339,15 +365,15 @@ async function startServer() {
             "-preset",
             "fast",
             "-crf",
-            "22",
+            crf,
             "-pix_fmt",
             "yuv420p",
             "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            scaleFilter,
             "-c:a",
             "aac",
             "-b:a",
-            "192k",
+            resolution === "480p" ? "128k" : "192k",
             "-movflags",
             "+faststart",
             outputPath,
@@ -358,6 +384,7 @@ async function startServer() {
         const mp4Buffer = await fs.readFile(outputPath);
         res.setHeader("Content-Type", "video/mp4");
         res.setHeader("Content-Length", String(mp4Buffer.length));
+        res.setHeader("X-Export-Resolution", resolution);
         res.send(mp4Buffer);
       } catch (error: unknown) {
         console.error("MP4 conversion error:", error);

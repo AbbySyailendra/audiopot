@@ -1,11 +1,14 @@
 import React from "react";
 
 export type StudioStep = "import" | "upload" | "lyrics" | "visual" | "trim" | "docs";
+export type ExportResolution = "480p" | "720p";
 
 interface StudioHeaderProps {
   activeStep: StudioStep;
   onSelectStep: (step: StudioStep) => void;
   onExportVideo: () => void;
+  exportResolution: ExportResolution;
+  onExportResolutionChange: (res: ExportResolution) => void;
   hasAudio: boolean;
   isExporting: boolean;
   isTrimmed: boolean;
@@ -24,6 +27,8 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   activeStep,
   onSelectStep,
   onExportVideo,
+  exportResolution,
+  onExportResolutionChange,
   hasAudio,
   isExporting,
   isTrimmed,
@@ -64,16 +69,26 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: 1 primary action */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: MP4 resolution selector + primary export action */}
+        <div className="flex items-center gap-2 shrink-0">
+          <select
+            aria-label="Resolusi ekspor MP4"
+            value={exportResolution}
+            onChange={(e) => onExportResolutionChange(e.target.value as ExportResolution)}
+            disabled={isExporting}
+            className="h-9 px-2.5 rounded-lg bg-[#12151E] border border-white/15 text-xs font-medium text-slate-200 focus:outline-none focus:border-blue-500 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+          >
+            <option value="480p">MP4 480p</option>
+            <option value="720p">MP4 720p</option>
+          </select>
           <button
             type="button"
             onClick={onExportVideo}
             disabled={!hasAudio || isExporting}
-            className="px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
+            className="h-9 px-4 text-xs sm:text-sm font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
           >
             {isExporting
-              ? "Merekam Video..."
+              ? "Merekam..."
               : isTrimmed
               ? "Ekspor Potongan"
               : "Ekspor Video"}

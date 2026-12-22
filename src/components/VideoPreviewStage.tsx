@@ -34,6 +34,7 @@ interface VideoPreviewStageProps {
   exportStatusText?: string | null;
   exportedVideoUrl: string | null;
   exportedExtension: string;
+  exportedResolution: "480p" | "720p";
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
   onRestart: () => void;
@@ -67,6 +68,7 @@ export const VideoPreviewStage: React.FC<VideoPreviewStageProps> = ({
   exportStatusText,
   exportedVideoUrl,
   exportedExtension,
+  exportedResolution,
   onTogglePlay,
   onSeek,
   onRestart,
@@ -158,16 +160,16 @@ export const VideoPreviewStage: React.FC<VideoPreviewStageProps> = ({
       {exportedVideoUrl && !isExporting && (
         <div className="border-t border-emerald-500/25 bg-emerald-500/10 px-4 py-2.5 flex items-center justify-between gap-4">
           <p className="text-xs sm:text-sm text-emerald-200 font-medium">
-            Video klip selesai dirender dan siap diunduh.
+            Video klip MP4 ({exportedResolution}) selesai dirender dan siap diunduh.
           </p>
           <div className="flex items-center gap-2 shrink-0">
             <a
               href={exportedVideoUrl}
-              download={`${(config.songTitle || "audiopot-video").toLowerCase().replace(/[^a-z0-9]+/g, "-")}.${exportedExtension}`}
+              download={`${(config.songTitle || "audiopot-video").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${exportedResolution}.${exportedExtension}`}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
-              Unduh .{exportedExtension}
+              Unduh .{exportedExtension} ({exportedResolution})
             </a>
             <button
               type="button"
