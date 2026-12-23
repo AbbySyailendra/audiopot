@@ -46,6 +46,7 @@ export class LyricVideoRenderer {
   private loadedBackgroundUrl: string | null = null;
   private logoImage: HTMLImageElement | null = null;
   private loadedLogoUrl: string | null = null;
+  private brollCache = new Map<string, HTMLImageElement>();
   private vinylAngle = 0;
   private prismAngle = 0;
 
@@ -202,9 +203,32 @@ export class LyricVideoRenderer {
     ctx.fillStyle = baseGrad;
     ctx.fillRect(0, 0, width, height);
 
-    const hasCustomBackground = Boolean(this.backgroundImage);
+    const broll = ed ? this.currentBroll(ed, currentTime) : null;
+    const hasCustomBackground = Boolean(this.backgroundImage || broll);
 
-    if (this.backgroundImage) {
+    if (broll) {
+      // B-roll: gambar berganti (cut) tiap beberapa detik dengan zoom/geser pelan.
+      const { img, index, local } = broll;
+      const interval = Math.max(2, ed!.brollIntervalSec);
+      const progress = Math.min(1, local / interval);
+      const zoomIn = index % 2 === 0;
+      const punch = Math.max(0, 1 - local / 0.18) * 0.04;
+      const zoom = (zoomIn ? 1.06 + progress * 0.1 : 1.16 - progress * 0.1) + punch;
+      const scale = Math.max(width / img.width, height / img.height) * zoom;
+      const dw = img.width * scale;
+      const dh = img.height * scale;
+      const panDir = index % 4 < 2 ? 1 : -1;
+      const panX = panDir * (progress - 0.5) * (dw - width) * 0.5;
+      ctx.drawImage(img, (width - dw) / 2 + panX, (height - dh) / 2, dw, dh);
+
+      const overlayAlpha = Math.max(0.25, Math.min(0.9, config.backgroundOverlayOpacity ?? 0.45));
+      ctx.fillStyle = `rgba(0, 0, 0, ${overlayAlpha})`;
+      ctx.fillRect(0, 0, width, height);
+      if (punch > 0) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${punch * 2.5})`;
+        ctx.fillRect(0, 0, width, height);
+      }
+    } else if (this.backgroundImage) {
       ctx.save();
       const blurPx = Math.max(0, config.backgroundBlur || 0);
       if (blurPx > 0) {
@@ -295,10 +319,23 @@ export class LyricVideoRenderer {
 
     // Running lyrics overlay
     if (!lyricsHidden) {
-      this.drawLyrics(ctx, width, height, currentTime, lyrics, config, theme, metrics);
+      this.drawLyrics(
+        ctx,
+        width,
+        height,
+        currentTime,
+        lyrics,
+        config,
+        theme,
+        metrics,
+        ed ? ed.highlightWords : ""
+      );
     }
     if (ed && lyricsHidden) {
       this.drawEditorialForeground(ctx, width, height, currentTime, ed, theme);
+    }
+    if (editorial?.showSafeGuide && height > width) {
+      this.drawSafeGuide(ctx, width, height);
     }
 
     ctx.restore();
@@ -979,6 +1016,11 @@ export class LyricVideoRenderer {
     const u = Math.min(w, h);
     const hookA = this.hookAlpha(t, ed);
 
+    if (hookA > 0 && ed.brand.hookStyle !== "clean") {
+      this.drawHeadlineHook(ctx, w, h, t - ed.timelineStart, hookA, ed, theme);
+      return;
+    }
+
     if (hookA > 0) {
       const local = t - ed.timelineStart;
       const scale = 0.94 + 0.06 * Math.min(1, local / 0.35);
@@ -1025,7 +1067,7 @@ export class LyricVideoRenderer {
       0,
       Math.min(1, (t - dalil.startTime) / 0.4, (dalil.endTime - t) / 0.4)
     );
-    const cardW = w * 0.84;
+    const cardW = w * (h > w ? 0.78 : 0.84);
     const innerW = cardW - u * 0.1;
     const arabicSize = Math.round(u * 0.052);
     const transSize = Math.round(u * 0.028);
@@ -1051,8 +1093,8 @@ export class LyricVideoRenderer {
       transRows.length * transLineH +
       (hasRef ? gap + refSize * 1.4 : 0);
     const cardH = contentH + padY * 2;
-    const cardX = (w - cardW) / 2;
-    const cardY = (h - cardH) / 2;
+    const cardX = h > w ? w * 0.06 : (w - cardW) / 2;
+    const cardY = h > w ? Math.max(h * 0.12, h * 0.42 - cardH / 2) : (h - cardH) / 2;
 
     ctx.fillStyle = `rgba(0,0,0,${0.55 * fade})`;
     ctx.fillRect(0, 0, w, h);
@@ -1176,6 +1218,240 @@ export class LyricVideoRenderer {
     ctx.restore();
   }
 
+  private currentBroll(
+    ed: EditorialRenderState,
+    t: number
+  ): { img: HTMLImageElement; index: number; local: number } | null {
+    const urls = ed.brollImages;
+    // Sinkronkan cache gambar dengan daftar terbaru.
+    this.brollCache.forEach((_img, url) => {
+      if (!urls.includes(url)) this.brollCache.delete(url);
+    });
+    urls.forEach((url) => {
+      if (this.brollCache.has(url)) return;
+      const img = new Image();
+      img.src = url;
+      this.brollCache.set(url, img);
+    });
+    if (urls.length === 0) return null;
+    const interval = Math.max(2, ed.brollIntervalSec);
+    const elapsed = Math.max(0, t - ed.timelineStart);
+    const index = Math.floor(elapsed / interval);
+    const img = this.brollCache.get(urls[index % urls.length]);
+    if (!img || !img.complete || img.naturalWidth === 0) return null;
+    return { img, index, local: elapsed - index * interval };
+  }
+
+  /** Area aman teks untuk video vertikal: jauh dari tombol kanan dan judul di bawah. */
+  private safeRect(w: number, h: number) {
+    if (h > w) {
+      return { x: w * 0.045, y: h * 0.04, width: w * 0.795, height: h * 0.7 };
+    }
+    return { x: w * 0.08, y: h * 0.08, width: w * 0.84, height: h * 0.8 };
+  }
+
+  private drawSafeGuide(ctx: CanvasRenderingContext2D, w: number, h: number) {
+    const safe = this.safeRect(w, h);
+    const labelSize = Math.round(w * 0.026);
+    ctx.save();
+    ctx.fillStyle = "rgba(239, 68, 68, 0.22)";
+    ctx.fillRect(0, safe.y + safe.height, w, h - (safe.y + safe.height));
+    ctx.fillRect(safe.x + safe.width, h * 0.4, w - (safe.x + safe.width), safe.y + safe.height - h * 0.4);
+    ctx.fillRect(0, 0, w, safe.y);
+    ctx.setLineDash([10, 8]);
+    ctx.strokeStyle = "rgba(255,255,255,0.7)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(safe.x, safe.y, safe.width, safe.height);
+    ctx.setLineDash([]);
+    ctx.font = `600 ${labelSize}px "DM Sans", sans-serif`;
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("Judul, kanal & deskripsi Shorts", w / 2, safe.y + safe.height + (h - safe.y - safe.height) / 2);
+    ctx.save();
+    ctx.translate(safe.x + safe.width + (w - safe.x - safe.width) / 2, h * 0.57);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText("Tombol", 0, 0);
+    ctx.restore();
+    ctx.restore();
+  }
+
+  /** Hook bertumpuk: tiap baris berganti gaya (kuning, kotak putih, warna tema). */
+  private drawHeadlineHook(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    local: number,
+    alpha: number,
+    ed: EditorialRenderState,
+    theme: ThemePalette
+  ) {
+    const u = Math.min(w, h);
+    const isPortrait = h > w;
+    const safe = this.safeRect(w, h);
+    const maxW = isPortrait ? safe.width : w * 0.7;
+    const cx = isPortrait ? safe.x + safe.width / 2 : w / 2;
+    const size = Math.round(u * (isPortrait ? 0.105 : 0.098));
+    const font = `700 ${size}px "Oswald", "Plus Jakarta Sans", sans-serif`;
+    const lineH = size * 1.22;
+
+    ctx.save();
+    ctx.font = font;
+    const rows = this.wrapLines(ctx, ed.hookText.trim().toUpperCase(), maxW * 0.96).slice(0, 4);
+    const blockH = rows.length * lineH;
+    const bottom = isPortrait ? safe.y + safe.height - u * 0.02 : h * 0.86;
+    const top = bottom - blockH;
+
+    // Scrim bawah agar teks tetap terbaca di atas B-roll apa pun.
+    const scrim = ctx.createLinearGradient(0, top - u * 0.25, 0, h);
+    scrim.addColorStop(0, "rgba(0,0,0,0)");
+    scrim.addColorStop(0.45, `rgba(0,0,0,${0.62 * alpha})`);
+    scrim.addColorStop(1, `rgba(0,0,0,${0.8 * alpha})`);
+    ctx.fillStyle = scrim;
+    ctx.fillRect(0, top - u * 0.25, w, h - (top - u * 0.25));
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+
+    const label = ed.speakerName.trim() || ed.brand.channelName.trim();
+    if (label) {
+      const labelSize = Math.round(u * 0.032);
+      ctx.globalAlpha = alpha;
+      ctx.font = `700 ${labelSize}px "Plus Jakarta Sans", sans-serif`;
+      const text = this.fitText(ctx, label, maxW * 0.8);
+      const pillW = ctx.measureText(text).width + labelSize * 1.6;
+      const pillH = labelSize * 1.9;
+      const pillY = top - pillH - u * 0.03;
+      ctx.fillStyle = "rgba(0,0,0,0.72)";
+      ctx.beginPath();
+      ctx.roundRect(cx - pillW / 2, pillY, pillW, pillH, pillH / 2);
+      ctx.fill();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillText(text, cx, pillY + pillH / 2 + 1);
+    }
+
+    rows.forEach((row, i) => {
+      const rowLocal = local - i * 0.08;
+      const appear = Math.max(0, Math.min(1, rowLocal / 0.18));
+      const y = top + lineH / 2 + i * lineH + (1 - appear) * u * 0.03;
+      ctx.globalAlpha = alpha * appear;
+      ctx.font = font;
+      const variant = i % 3;
+      if (variant === 1) {
+        const boxW = ctx.measureText(row).width + size * 0.5;
+        const boxH = size * 1.08;
+        ctx.fillStyle = "#FFFFFF";
+        ctx.beginPath();
+        ctx.roundRect(cx - boxW / 2, y - boxH / 2, boxW, boxH, size * 0.16);
+        ctx.fill();
+        ctx.fillStyle = "#0B0D12";
+        ctx.fillText(row, cx, y + size * 0.04);
+      } else {
+        ctx.strokeStyle = "#000000";
+        ctx.lineWidth = size * 0.16;
+        ctx.strokeText(row, cx, y + size * 0.04);
+        ctx.fillStyle = variant === 0 ? "#FFD60A" : theme.secondary;
+        ctx.fillText(row, cx, y + size * 0.04);
+      }
+    });
+    ctx.restore();
+  }
+
+  /** Caption gaya Shorts: tebal, kontras tinggi, di area tengah-bawah yang aman. */
+  private drawShortsCaption(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    t: number,
+    line: LyricLine,
+    baseFontSize: number,
+    fontFamily: string,
+    highlightWords: string
+  ) {
+    const isPortrait = h > w;
+    const safe = this.safeRect(w, h);
+    const maxW = isPortrait ? safe.width : w * 0.76;
+    const cx = isPortrait ? safe.x + safe.width / 2 : w / 2;
+    const size = Math.round(baseFontSize * (isPortrait ? 1.3 : 1.1));
+    const lineH = size * 1.3;
+    const gap = size * 0.28;
+    const normalize = (word: string) => word.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+    const keywords = new Set(
+      highlightWords
+        .split(/[,\n]+/)
+        .flatMap((k) => k.trim().split(/\s+/))
+        .map(normalize)
+        .filter(Boolean)
+    );
+    const words =
+      line.words && line.words.length > 0
+        ? line.words
+        : line.text
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((word) => ({ word, startTime: line.startTime, endTime: line.endTime }));
+    if (words.length === 0) return;
+
+    ctx.save();
+    ctx.font = `800 ${size}px ${fontFamily}`;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.lineJoin = "round";
+
+    type Item = { text: string; width: number; active: boolean; keyword: boolean };
+    const rows: Item[][] = [[]];
+    let rowW = 0;
+    words.forEach((wd) => {
+      const text = wd.word.toUpperCase();
+      const width = ctx.measureText(text).width;
+      if (rows[rows.length - 1].length > 0 && rowW + gap + width > maxW) {
+        rows.push([]);
+        rowW = 0;
+      }
+      rowW += (rows[rows.length - 1].length > 0 ? gap : 0) + width;
+      rows[rows.length - 1].push({
+        text,
+        width,
+        active: t >= wd.startTime && t < wd.endTime,
+        keyword: keywords.has(normalize(wd.word)),
+      });
+    });
+
+    const visible = rows.slice(0, 4);
+    const pop = 0.9 + 0.1 * Math.min(1, (t - line.startTime) / 0.12);
+    // Baris terakhir menempel di batas bawah safe zone; baris lain tumbuh ke atas.
+    const bottom = isPortrait ? safe.y + safe.height - size * 0.4 : h * 0.86;
+    const blockCenterY = bottom - (visible.length * lineH) / 2;
+    ctx.translate(cx, blockCenterY);
+    ctx.scale(pop, pop);
+
+    visible.forEach((row, r) => {
+      const total = row.reduce((sum, it) => sum + it.width, 0) + gap * (row.length - 1);
+      let x = -total / 2;
+      const y = (r - (visible.length - 1) / 2) * lineH;
+      row.forEach((it) => {
+        if (it.keyword) {
+          const padX = size * 0.16;
+          ctx.fillStyle = "#FFFFFF";
+          ctx.beginPath();
+          ctx.roundRect(x - padX, y - size * 0.56, it.width + padX * 2, size * 1.12, size * 0.14);
+          ctx.fill();
+          ctx.fillStyle = "#0B0D12";
+          ctx.fillText(it.text, x, y + size * 0.04);
+        } else {
+          ctx.strokeStyle = "#000000";
+          ctx.lineWidth = size * 0.2;
+          ctx.strokeText(it.text, x, y + size * 0.04);
+          ctx.fillStyle = it.active ? "#FFD60A" : "#FFFFFF";
+          ctx.fillText(it.text, x, y + size * 0.04);
+        }
+        x += it.width + gap;
+      });
+    });
+    ctx.restore();
+  }
+
   private wrapLines(
     ctx: CanvasRenderingContext2D,
     text: string,
@@ -1206,7 +1482,8 @@ export class LyricVideoRenderer {
     lyrics: LyricLine[],
     config: VisualConfig,
     theme: ThemePalette,
-    m: AudioMetrics
+    m: AudioMetrics,
+    highlightWords = ""
   ) {
     if (lyrics.length === 0) return;
 
@@ -1234,6 +1511,22 @@ export class LyricVideoRenderer {
 
     const baseFontSize =
       Math.min(w, h) * (isPortrait ? 0.052 : 0.054) * config.lyricSizeScale;
+
+    if (config.lyricStyle === "shorts") {
+      if (!isGap) {
+        this.drawShortsCaption(
+          ctx,
+          w,
+          h,
+          currentTime,
+          lyrics[activeIdx],
+          baseFontSize,
+          fontMeta.fontFamily,
+          highlightWords
+        );
+      }
+      return;
+    }
 
     if (config.lyricStyle === "subtitle") {
       const activeLine = !isGap ? lyrics[activeIdx] : null;

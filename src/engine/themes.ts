@@ -162,6 +162,11 @@ export const LYRIC_STYLES: Array<{
     name: "Pendar Panggung",
     description: "Teks bercahaya berlapis dengan gema lembut mengikuti bass",
   },
+  {
+    id: "shorts",
+    name: "Caption Shorts",
+    description: "Teks tebal kontras di safe zone, kata aktif & kata kunci disorot",
+  },
 ];
 
 export const LYRIC_FONTS: Array<{

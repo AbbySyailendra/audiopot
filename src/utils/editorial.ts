@@ -13,7 +13,8 @@ export const DEFAULT_BRAND: BrandKit = {
   channelName: "",
   tagline: "",
   logoDataUrl: null,
-  hookSeconds: 3.5,
+  hookSeconds: 3,
+  hookStyle: "headline",
   playSting: true,
 };
 
@@ -50,6 +51,9 @@ export function createEditorialConfig(brand: BrandKit): EditorialConfig {
     dalils: [],
     brand,
     segments: [],
+    brollImages: [],
+    brollIntervalSec: 4,
+    highlightWords: "",
   };
 }
 
@@ -132,10 +136,28 @@ export interface ReadinessItem {
 }
 
 /** Daftar periksa internal Audiopot — bukan ambang resmi dari YouTube. */
-export function computeReadiness(ed: EditorialConfig, totalDuration: number): ReadinessItem[] {
+export function computeReadiness(
+  ed: EditorialConfig,
+  totalDuration: number,
+  isShorts: boolean
+): ReadinessItem[] {
   const narr = narrationSeconds(ed.segments);
   const share = totalDuration > 0 ? narr / totalDuration : 0;
+  const shortsItems: ReadinessItem[] = isShorts
+    ? [
+        {
+          id: "duration",
+          label: "Durasi 25–45 detik",
+          done: totalDuration >= 25 && totalDuration <= 45,
+          hint:
+            totalDuration > 0
+              ? `Sekarang ${totalDuration.toFixed(0)} dtk (setelah trim). Pola: 1 premis → 1–2 poin → 1 penutup.`
+              : "Pola: 1 premis → 1–2 poin → 1 penutup.",
+        },
+      ]
+    : [];
   return [
+    ...shortsItems,
     {
       id: "narration",
       label: "Narasi suara sendiri",
@@ -149,7 +171,7 @@ export function computeReadiness(ed: EditorialConfig, totalDuration: number): Re
       id: "hook",
       label: "Hook pembuka",
       done: ed.hookText.trim().length >= 8,
-      hint: "Satu pertanyaan atau pernyataan yang tampil di detik pertama.",
+      hint: "Pertanyaan sehari-hari atau pernyataan kontras, tampil 2–3 detik pertama.",
     },
     {
       id: "context",
@@ -159,9 +181,15 @@ export function computeReadiness(ed: EditorialConfig, totalDuration: number): Re
     },
     {
       id: "points",
-      label: "Poin kunci (min. 2)",
-      done: ed.keyPoints.filter((k) => k.text.trim()).length >= 2,
+      label: isShorts ? "Poin kunci (1–2)" : "Poin kunci (min. 2)",
+      done: ed.keyPoints.filter((k) => k.text.trim()).length >= (isShorts ? 1 : 2),
       hint: "Ringkasan Anda sendiri yang muncul saat topik dibahas.",
+    },
+    {
+      id: "visual",
+      label: "Visual berlapis",
+      done: ed.brollImages.length >= 2,
+      hint: "Minimal 2 gambar B-roll agar tampilan berganti tiap 3–6 detik.",
     },
     {
       id: "source",

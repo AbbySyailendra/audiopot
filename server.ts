@@ -1562,6 +1562,7 @@ ${transcriptText}
         engine?: "gemini" | "claude";
         title?: string;
         speaker?: string;
+        durationSec?: number;
         lines?: Array<{ start?: number; end?: number; text?: string }>;
       };
       const lines = (Array.isArray(body.lines) ? body.lines : [])
@@ -1588,23 +1589,32 @@ ${transcriptText}
         .map((l) => `[${Number(l.start || 0).toFixed(1)}] ${String(l.text).trim()}`)
         .join("\n")
         .slice(0, 24000);
+      const isShortForm =
+        typeof body.durationSec === "number" && body.durationSec > 0 && body.durationSec <= 75;
       const draftPrompt = [
         "Berikut transkrip potongan ceramah/kajian berbahasa Indonesia. Angka dalam kurung siku adalah detik pada timeline video.",
         body.title ? `Judul klip: ${String(body.title).slice(0, 200)}` : "",
         body.speaker ? `Pembicara: ${String(body.speaker).slice(0, 120)}` : "",
         "",
         "Tulis draf untuk kreator yang akan MEMBACAKAN narasinya sendiri sebagai pengantar dan penutup klip ini:",
-        "- hook: satu kalimat pembuka (maks 12 kata), berupa pertanyaan atau pernyataan yang jujur menggambarkan isi klip. Jangan clickbait.",
-        "- introScript: 2-4 kalimat (sekitar 15-25 detik dibaca). Beri konteks: tema apa, mengapa relevan bagi pendengar, apa yang perlu diperhatikan. Sudut pandang kreator ('kita', 'saya'), bukan mengatasnamakan pembicara.",
-        "- outroScript: 1-3 kalimat refleksi singkat atau ajakan mengamalkan, ditutup ajakan menonton ceramah lengkap di sumber aslinya.",
-        "- keyPoints: 3-5 poin ringkas (maks 14 kata per poin) dengan 'time' = detik saat poin itu mulai dibahas, ambil dari angka pada transkrip.",
+        "- hook: satu kalimat pembuka (maks 10 kata) untuk 2-3 detik pertama: pertanyaan sehari-hari yang menyentil atau pernyataan kontras, dan jujur menggambarkan isi klip. Jangan clickbait.",
+        isShortForm
+          ? "- introScript: 1-2 kalimat pendek (sekitar 5-8 detik dibaca) yang menyatakan SATU premis klip ini. Sudut pandang kreator ('kita', 'saya'), bukan mengatasnamakan pembicara."
+          : "- introScript: 2-4 kalimat (sekitar 15-25 detik dibaca). Beri konteks: tema apa, mengapa relevan bagi pendengar, apa yang perlu diperhatikan. Sudut pandang kreator ('kita', 'saya'), bukan mengatasnamakan pembicara.",
+        isShortForm
+          ? "- outroScript: SATU kalimat takeaway (sekitar 4-6 detik dibaca) yang mudah diingat dan dibagikan."
+          : "- outroScript: 1-3 kalimat refleksi singkat atau ajakan mengamalkan, ditutup ajakan menonton ceramah lengkap di sumber aslinya.",
+        isShortForm
+          ? "- keyPoints: 1-2 poin ringkas (maks 10 kata per poin) dengan 'time' = detik saat poin itu mulai dibahas, ambil dari angka pada transkrip."
+          : "- keyPoints: 3-5 poin ringkas (maks 14 kata per poin) dengan 'time' = detik saat poin itu mulai dibahas, ambil dari angka pada transkrip.",
+        "- highlightWords: 3-6 kata kunci tunggal yang muncul PERSIS di transkrip dan paling penting untuk disorot di layar.",
         "",
         "Aturan ketat: hanya gunakan isi transkrip. JANGAN mengarang ayat, hadis, nama kitab, kutipan ulama, atau fakta yang tidak ada di transkrip. Jangan menambah hukum/fatwa. Bahasa Indonesia yang santun dan natural diucapkan.",
         "",
         "Transkrip:",
         transcript,
       ]
-        .filter((part, idx) => part !== "" || idx === 3 || idx === 9 || idx === 11)
+        .filter((part, idx) => part !== "" || idx > 2)
         .join("\n");
 
       type RawDraft = {
@@ -1612,6 +1622,7 @@ ${transcriptText}
         introScript?: unknown;
         outroScript?: unknown;
         keyPoints?: Array<{ time?: unknown; text?: unknown }>;
+        highlightWords?: unknown;
       };
       let parsed: RawDraft = {};
 
@@ -1628,7 +1639,7 @@ ${transcriptText}
             model: claudeModel,
             max_tokens: 2048,
             system:
-              "You are an editorial script assistant. Respond strictly with valid JSON matching { \"hook\": string, \"introScript\": string, \"outroScript\": string, \"keyPoints\": [{ \"time\": number, \"text\": string }] }.",
+              "You are an editorial script assistant. Respond strictly with valid JSON matching { \"hook\": string, \"introScript\": string, \"outroScript\": string, \"keyPoints\": [{ \"time\": number, \"text\": string }], \"highlightWords\": string[] }.",
             messages: [{ role: "user", content: draftPrompt }],
           }),
         });
@@ -1674,8 +1685,9 @@ ${transcriptText}
                     required: ["time", "text"],
                   },
                 },
+                highlightWords: { type: "array", items: { type: "string" } },
               },
-              required: ["hook", "introScript", "outroScript", "keyPoints"],
+              required: ["hook", "introScript", "outroScript", "keyPoints", "highlightWords"],
             },
           },
           store: false,
@@ -1693,6 +1705,10 @@ ${transcriptText}
           .map((k) => ({ time: Number(k?.time), text: asText(k?.text, 140) }))
           .filter((k) => Number.isFinite(k.time) && k.time >= 0 && k.text)
           .slice(0, 6),
+        highlightWords: (Array.isArray(parsed.highlightWords) ? parsed.highlightWords : [])
+          .map((k) => asText(k, 30))
+          .filter(Boolean)
+          .slice(0, 8),
       });
     } catch (err) {
       console.error("Editorial draft failed:", err);

@@ -29,6 +29,11 @@ interface EditorialPanelProps {
   hasAudio: boolean;
   currentTime: number;
   duration: number;
+  isPortrait: boolean;
+  isShortsCaption: boolean;
+  onUseShortsCaption: () => void;
+  showSafeGuide: boolean;
+  onToggleSafeGuide: (value: boolean) => void;
   clipTitle: string;
   isComposing: boolean;
   composeError: string | null;
@@ -68,6 +73,11 @@ export const EditorialPanel: React.FC<EditorialPanelProps> = ({
   hasAudio,
   currentTime,
   duration,
+  isPortrait,
+  isShortsCaption,
+  onUseShortsCaption,
+  showSafeGuide,
+  onToggleSafeGuide,
   clipTitle,
   isComposing,
   composeError,
@@ -89,12 +99,16 @@ export const EditorialPanel: React.FC<EditorialPanelProps> = ({
   const micStreamRef = useRef<MediaStream | null>(null);
   const discardRef = useRef(false);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const brollInputRef = useRef<HTMLInputElement | null>(null);
   const takeInputRefs = useRef<Record<NarrationSlot, HTMLInputElement | null>>({
     intro: null,
     outro: null,
   });
 
-  const readiness = useMemo(() => computeReadiness(editorial, duration), [editorial, duration]);
+  const readiness = useMemo(
+    () => computeReadiness(editorial, duration, isPortrait),
+    [editorial, duration, isPortrait]
+  );
   const doneCount = readiness.filter((r) => r.done).length;
 
   useEffect(() => {
@@ -361,6 +375,28 @@ export const EditorialPanel: React.FC<EditorialPanelProps> = ({
           placeholder="Kenapa doa terasa lama dikabulkan?"
           className={inputCls}
         />
+        <div className="grid grid-cols-2 gap-2">
+          {(
+            [
+              { id: "headline", name: "Judul Bertumpuk", desc: "Kapital, warna kontras per baris" },
+              { id: "clean", name: "Bersih", desc: "Satu warna di tengah layar" },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onBrandChange({ hookStyle: opt.id })}
+              className={`rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                editorial.brand.hookStyle === opt.id
+                  ? "border-blue-500 bg-blue-500/15"
+                  : "border-white/10 bg-[#0B0D12]/60 hover:border-white/25"
+              }`}
+            >
+              <div className="text-xs font-semibold text-white">{opt.name}</div>
+              <div className="text-[11px] text-slate-400">{opt.desc}</div>
+            </button>
+          ))}
+        </div>
         <div className="flex items-center gap-3">
           <span className="text-[11px] text-slate-400 whitespace-nowrap">
             Tampil {editorial.brand.hookSeconds.toFixed(1)} dtk
@@ -393,6 +429,112 @@ export const EditorialPanel: React.FC<EditorialPanelProps> = ({
         )}
         {composeError && <p className="text-[11px] text-red-300">{composeError}</p>}
         {micError && <p className="text-[11px] text-red-300">{micError}</p>}
+      </div>
+
+      {/* Visual berlapis */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className={labelCls}>Visual Berlapis (B-roll)</span>
+          <button type="button" onClick={() => brollInputRef.current?.click()} className={ghostBtnCls}>
+            <ImagePlus className="w-3.5 h-3.5" />
+            Tambah gambar
+          </button>
+          <input
+            ref={brollInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files || []);
+              e.target.value = "";
+              if (files.length === 0) return;
+              onChange({
+                brollImages: [
+                  ...editorial.brollImages,
+                  ...files.map((file) => URL.createObjectURL(file)),
+                ].slice(0, 12),
+              });
+            }}
+          />
+        </div>
+        {editorial.brollImages.length > 0 ? (
+          <>
+            <div className="grid grid-cols-6 gap-1.5">
+              {editorial.brollImages.map((url, idx) => (
+                <button
+                  key={url}
+                  type="button"
+                  onClick={() => {
+                    URL.revokeObjectURL(url);
+                    onChange({ brollImages: editorial.brollImages.filter((u) => u !== url) });
+                  }}
+                  className="group relative aspect-square overflow-hidden rounded-md border border-white/10 cursor-pointer"
+                  aria-label={`Hapus gambar B-roll ${idx + 1}`}
+                  title="Klik untuk menghapus"
+                >
+                  <img src={url} alt="" className="w-full h-full object-cover" />
+                  <span className="absolute inset-0 hidden group-hover:flex items-center justify-center bg-black/60">
+                    <Trash2 className="w-3.5 h-3.5 text-red-300" />
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                Ganti tiap {editorial.brollIntervalSec.toFixed(0)} dtk
+              </span>
+              <input
+                type="range"
+                min={3}
+                max={6}
+                step={1}
+                value={editorial.brollIntervalSec}
+                onChange={(e) => onChange({ brollIntervalSec: Number(e.target.value) })}
+                className="flex-1 accent-blue-500"
+                aria-label="Jeda pergantian gambar B-roll"
+              />
+            </div>
+          </>
+        ) : (
+          <p className="text-[11px] text-slate-500 leading-snug">
+            Unggah beberapa gambar buatan sendiri atau berlisensi. Gambar berganti tiap 3–6 detik
+            dengan zoom pelan, menggantikan latar statis.
+          </p>
+        )}
+        <input
+          value={editorial.highlightWords}
+          onChange={(e) => onChange({ highlightWords: e.target.value })}
+          placeholder="Kata kunci sorotan, pisahkan koma (mis. doa, sabar, syukur)"
+          aria-label="Kata kunci sorotan"
+          className={inputCls}
+        />
+        {isShortsCaption ? (
+          <p className="text-[11px] text-slate-500 leading-snug">
+            Gaya Caption Shorts aktif: kata yang sedang diucapkan berwarna kuning, kata kunci
+            diberi kotak putih.
+          </p>
+        ) : (
+          <button type="button" onClick={onUseShortsCaption} className={ghostBtnCls}>
+            Pakai gaya teks Caption Shorts
+          </button>
+        )}
+        <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={showSafeGuide}
+            onChange={(e) => onToggleSafeGuide(e.target.checked)}
+            className="accent-blue-500"
+          />
+          Tampilkan panduan safe zone Shorts
+        </label>
+        {showSafeGuide && (
+          <p className="text-[11px] text-slate-500 leading-snug">
+            {isPortrait
+              ? "Area merah tertutup tombol dan judul Shorts. Panduan ini tidak ikut diekspor."
+              : "Panduan hanya tampil pada rasio 9:16. Ganti rasio di tab Gaya Visual."}
+          </p>
+        )}
       </div>
 
       {/* Konteks */}
@@ -511,7 +653,7 @@ export const EditorialPanel: React.FC<EditorialPanelProps> = ({
                   {
                     id: `dalil-${Date.now()}`,
                     startTime: start,
-                    endTime: Number(Math.min(duration || start + 8, start + 8).toFixed(1)),
+                    endTime: Number((start + 8).toFixed(1)),
                     arabic: "",
                     translation: "",
                     reference: "",

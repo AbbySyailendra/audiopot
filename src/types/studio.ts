@@ -28,7 +28,8 @@ export type LyricStyleId =
   | "typewriter"
   | "glasscard"
   | "staggered"
-  | "glow";
+  | "glow"
+  | "shorts";
 
 export type AspectRatioId = "16:9" | "9:16" | "1:1";
 
@@ -195,6 +196,7 @@ export interface BrandKit {
   tagline: string;
   logoDataUrl: string | null;
   hookSeconds: number;
+  hookStyle: "headline" | "clean";
   playSting: boolean;
 }
 
@@ -211,6 +213,15 @@ export interface EditorialConfig {
   dalils: DalilCard[];
   brand: BrandKit;
   segments: TimelineSegment[];
+  /** Gambar B-roll milik sendiri/berlisensi yang berganti tiap beberapa detik. */
+  brollImages: string[];
+  brollIntervalSec: number;
+  /** Kata kunci dipisah koma, disorot pada gaya teks Caption Shorts. */
+  highlightWords: string;
 }
 
-export type EditorialRenderState = EditorialConfig & { timelineStart: number };
+export type EditorialRenderState = EditorialConfig & {
+  timelineStart: number;
+  /** Panduan safe zone Shorts: hanya di pratinjau, tidak ikut diekspor. */
+  showSafeGuide?: boolean;
+};

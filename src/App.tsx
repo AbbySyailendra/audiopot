@@ -224,6 +224,7 @@ export default function App() {
   >({ intro: null, outro: null });
   const [isComposing, setIsComposing] = useState<boolean>(false);
   const [composeError, setComposeError] = useState<string | null>(null);
+  const [showSafeGuide, setShowSafeGuide] = useState<boolean>(false);
   const [isDrafting, setIsDrafting] = useState<boolean>(false);
   const [draftError, setDraftError] = useState<string | null>(null);
 
@@ -277,6 +278,12 @@ export default function App() {
   useEffect(() => {
     lastClipExportRef.current = lastClipExport;
   }, [lastClipExport]);
+
+  const showSafeGuideRef = useRef<boolean>(showSafeGuide);
+
+  useEffect(() => {
+    showSafeGuideRef.current = showSafeGuide;
+  }, [showSafeGuide]);
 
   useEffect(() => {
     editorialRef.current = { ...editorial, timelineStart: trimStart };
@@ -431,6 +438,9 @@ export default function App() {
           }
 
           const t = audioEl ? audioEl.currentTime : now / 1000;
+          // Panduan safe zone hanya untuk pratinjau; tidak boleh ikut terekam saat ekspor.
+          editorialRef.current.showSafeGuide =
+            showSafeGuideRef.current && !isExportingRef.current;
           rendererRef.current.renderFrame(
             ctx,
             canvas.width,
@@ -471,6 +481,7 @@ export default function App() {
     Object.values(takesRef.current).forEach((take) => {
       if (take) URL.revokeObjectURL(take.url);
     });
+    editorialRef.current.brollImages.forEach((url) => URL.revokeObjectURL(url));
     takesRef.current = { intro: null, outro: null };
     setNarrationTakes(takesRef.current);
     setIsComposing(false);
@@ -613,6 +624,7 @@ export default function App() {
           engine: transcriptionEngine,
           title: configRef.current.songTitle,
           speaker: editorialRef.current.speakerName,
+          durationSec: durationRef.current,
           lines: clipLines.map((l) => ({ start: l.startTime, end: l.endTime, text: l.text })),
         }),
       });
@@ -621,6 +633,7 @@ export default function App() {
         introScript?: string;
         outroScript?: string;
         keyPoints?: Array<{ time: number; text: string }>;
+        highlightWords?: string[];
         error?: string;
       };
       if (!res.ok) {
@@ -631,6 +644,9 @@ export default function App() {
         hookText: data.hook || prev.hookText,
         introScript: data.introScript || prev.introScript,
         outroScript: data.outroScript || prev.outroScript,
+        highlightWords: prev.highlightWords.trim()
+          ? prev.highlightWords
+          : (data.highlightWords || []).join(", "),
         keyPoints:
           prev.keyPoints.length > 0
             ? prev.keyPoints
@@ -1172,6 +1188,7 @@ export default function App() {
         ? { width: 720, height: 1280 }
         : { width: 720, height: 720 };
 
+    isExportingRef.current = true;
     setIsExporting(true);
     setExportProgress(0);
     setExportStatusText(`Merekam Video Klip MP4 (${targetResolution})...`);
@@ -1675,7 +1692,14 @@ export default function App() {
                     takes={narrationTakes}
                     hasAudio={Boolean(audioUrl) && !isExporting}
                     currentTime={currentTime}
-                    duration={duration}
+                    duration={Math.max(0, trimEnd - trimStart)}
+                    isPortrait={config.aspectRatio === "9:16"}
+                    isShortsCaption={config.lyricStyle === "shorts"}
+                    onUseShortsCaption={() =>
+                      setConfig((prev) => ({ ...prev, lyricStyle: "shorts" }))
+                    }
+                    showSafeGuide={showSafeGuide}
+                    onToggleSafeGuide={setShowSafeGuide}
                     clipTitle={config.songTitle}
                     isComposing={isComposing}
                     composeError={composeError}
