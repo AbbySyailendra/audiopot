@@ -36,6 +36,15 @@ if not exist "node_modules" (
     exit /b %errorlevel%
 )
 
+:: ffmpeg/ffprobe wajib ada. Bila belum terjangkau dari jendela ini,
+:: serahkan ke install.bat yang akan mencari atau memasangnya.
+where ffmpeg >nul 2>nul && where ffprobe >nul 2>nul
+if errorlevel 1 (
+    echo [Info] ffmpeg belum terjangkau dari jendela ini. Menjalankan install.bat...
+    call "%~dp0install.bat"
+    exit /b %errorlevel%
+)
+
 echo Menjalankan Audiopot di http://localhost:3000 ...
 echo Tekan Ctrl+C untuk menghentikan server.
 echo.
