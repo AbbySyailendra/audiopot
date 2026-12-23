@@ -7,7 +7,18 @@ import { VisualInspector } from "./components/VisualInspector";
 import { DocumentationPage } from "./components/DocumentationPage";
 import { LyricVideoRenderer } from "./engine/canvasRenderer";
 import { ASPECT_DIMENSIONS } from "./engine/themes";
-import type { LyricLine, TranscriptionResult, VisualConfig } from "./types/studio";
+import type {
+  ClipBgmMode,
+  ClipCandidate,
+  ClipExportInfo,
+  ClipQaReport,
+  ClipSubtitleCue,
+  ClipTimelineJson,
+  ClipperAnalyzeResult,
+  LyricLine,
+  TranscriptionResult,
+  VisualConfig,
+} from "./types/studio";
 import { buildWordsForLine, parseLrcOrPlainLyrics } from "./utils/lrcParser";
 import { createDemoTrackWavBlob, DEMO_COVER_URL, DEMO_LYRICS } from "./utils/audioDemo";
 
@@ -74,6 +85,33 @@ function parseTitleAndArtist(filename: string): { title: string; artist: string 
   return { title: base, artist: "" };
 }
 
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+function subtitleCuesToLyricLines(cues: ClipSubtitleCue[]): LyricLine[] {
+  return cues
+    .map((cue, idx) => {
+      const text = cue.words.join(" ").trim();
+      if (!text) return null;
+      const startTime = Number(Math.max(0, cue.start).toFixed(2));
+      const endTime = Number(Math.max(startTime + 0.25, cue.end).toFixed(2));
+      return {
+        id: `clip-line-${idx + 1}-${Math.round(startTime * 100)}`,
+        startTime,
+        endTime,
+        text,
+        words: buildWordsForLine(text, startTime, endTime),
+      } as LyricLine;
+    })
+    .filter((item): item is LyricLine => item !== null);
+}
+
 export default function App() {
   const [activeStep, setActiveStep] = useState<StudioStep>(getInitialStepFromPath);
   const [inspectorTab, setInspectorTab] = useState<"lyrics" | "visual">("lyrics");
@@ -107,6 +145,11 @@ export default function App() {
   });
   const [isImportingYoutube, setIsImportingYoutube] = useState<boolean>(false);
   const [youtubeError, setYoutubeError] = useState<string | null>(null);
+  const [isAnalyzingClipper, setIsAnalyzingClipper] = useState<boolean>(false);
+  const [clipperError, setClipperError] = useState<string | null>(null);
+  const [clipperResult, setClipperResult] = useState<ClipperAnalyzeResult | null>(null);
+  const [importingClipId, setImportingClipId] = useState<string | null>(null);
+  const [lastClipExport, setLastClipExport] = useState<ClipExportInfo | null>(null);
   const [languageHint, setLanguageHint] = useState<string>("auto");
   const [knownLyrics, setKnownLyrics] = useState<string>("");
   const [isTranscribing, setIsTranscribing] = useState<boolean>(false);
@@ -501,6 +544,145 @@ export default function App() {
       }
     },
     [handleFileSelected, isExporting, isImportingYoutube]
+  );
+
+  const handleAnalyzeClipper = useCallback(
+    async (url: string) => {
+      if (isExporting || isAnalyzingClipper || isImportingYoutube) return;
+      setIsAnalyzingClipper(true);
+      setClipperError(null);
+      setYoutubeError(null);
+      setClipperResult(null);
+      try {
+        const res = await fetch("/api/youtube-clipper-analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, engine: transcriptionEngine }),
+        });
+        const data = (await res.json()) as ClipperAnalyzeResult & { error?: string };
+        if (!res.ok) {
+          throw new Error(data.error || "Gagal menganalisis video YouTube dengan Clipper AI.");
+        }
+        setClipperResult(data);
+      } catch (err: unknown) {
+        setClipperError(
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat menganalisis momen menarik YouTube."
+        );
+      } finally {
+        setIsAnalyzingClipper(false);
+      }
+    },
+    [isAnalyzingClipper, isExporting, isImportingYoutube, transcriptionEngine]
+  );
+
+  const handleImportClip = useCallback(
+    async (
+      candidate: ClipCandidate,
+      options: { includeSfx: boolean; bgmMode: ClipBgmMode }
+    ) => {
+      if (!clipperResult || isExporting || importingClipId) return;
+      setImportingClipId(candidate.id);
+      setClipperError(null);
+      setTranscriptionError(null);
+      try {
+        const res = await fetch("/api/youtube-clip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url: clipperResult.sourceUrl,
+            clipId: candidate.id,
+            title: candidate.title,
+            startSec: candidate.startSec,
+            endSec: candidate.endSec,
+            includeSfx: options.includeSfx,
+            bgmMode: options.bgmMode,
+            sceneCues: candidate.sceneCues,
+            sfxEvents: candidate.sfxEvents,
+            subtitles: candidate.subtitles,
+          }),
+        });
+        const data = (await res.json()) as {
+          audioBase64?: string;
+          mimeType?: string;
+          fileName?: string;
+          sizeBytes?: number;
+          qa?: ClipQaReport;
+          timeline?: ClipTimelineJson;
+          error?: string;
+        };
+        if (!res.ok || !data.audioBase64 || !data.fileName || !data.qa || !data.timeline) {
+          throw new Error(data.error || "Gagal memotong dan memproses klip audio.");
+        }
+
+        if (audioElRef.current) {
+          audioElRef.current.pause();
+        }
+        if (audioUrl && audioUrl !== lastClipExport?.mp3Url) {
+          URL.revokeObjectURL(audioUrl);
+        }
+        if (lastClipExport) {
+          URL.revokeObjectURL(lastClipExport.mp3Url);
+          URL.revokeObjectURL(lastClipExport.jsonUrl);
+        }
+        if (exportedVideoUrl) {
+          URL.revokeObjectURL(exportedVideoUrl);
+          setExportedVideoUrl(null);
+        }
+
+        const mp3Blob = base64ToBlob(data.audioBase64, data.mimeType || "audio/mpeg");
+        const mp3Url = URL.createObjectURL(mp3Blob);
+        const mp3File = new File([mp3Blob], data.fileName, { type: "audio/mpeg" });
+        const jsonBlob = new Blob([JSON.stringify(data.timeline, null, 2)], {
+          type: "application/json",
+        });
+        const jsonUrl = URL.createObjectURL(jsonBlob);
+
+        const detectedDuration = data.qa.durationSec || (await probeAudioDuration(mp3Url));
+        const clipLines = subtitleCuesToLyricLines(data.timeline.subtitles);
+
+        setAudioUrl(mp3Url);
+        setAudioFile(mp3File);
+        setFileName(data.fileName);
+        setFileFormat("MP3");
+        setDuration(detectedDuration);
+        setTrimStart(0);
+        setTrimEnd(detectedDuration);
+        setCurrentTime(0);
+        setIsPlaying(false);
+        setLyrics(clipLines);
+        setTranscriptionError(null);
+        setYoutubeError(null);
+        setLastClipExport({
+          clipId: candidate.id,
+          title: candidate.title,
+          fileName: data.fileName,
+          mp3Url,
+          jsonUrl,
+          sizeBytes: data.sizeBytes || mp3Blob.size,
+          qa: data.qa,
+          sfxCount: data.timeline.sfx_events.length,
+          bgmMode: data.timeline.bgm_mode,
+        });
+        setConfig((prev) => ({
+          ...prev,
+          songTitle: candidate.title,
+          artistName: clipperResult.channel || "",
+        }));
+        setActiveStep("lyrics");
+        setInspectorTab("lyrics");
+      } catch (err: unknown) {
+        setClipperError(
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat mengimpor klip ke Audiopot."
+        );
+      } finally {
+        setImportingClipId(null);
+      }
+    },
+    [audioUrl, clipperResult, exportedVideoUrl, importingClipId, isExporting, lastClipExport]
   );
 
   const handleLoadDemo = useCallback(async () => {
@@ -1070,6 +1252,13 @@ export default function App() {
                 onImportYoutube={handleImportYoutube}
                 isImportingYoutube={isImportingYoutube}
                 youtubeError={youtubeError}
+                onAnalyzeClipper={handleAnalyzeClipper}
+                isAnalyzingClipper={isAnalyzingClipper}
+                clipperError={clipperError}
+                clipperResult={clipperResult}
+                importingClipId={importingClipId}
+                lastClipExport={lastClipExport}
+                onImportClip={handleImportClip}
                 onTranscribe={() => {
                   if (audioFile) {
                     runTranscription(audioFile, duration || 180);

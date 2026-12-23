@@ -66,3 +66,94 @@ export interface TranscriptionResult {
   lines: LyricLine[];
 }
 
+export type ClipSfxType = "impact" | "whoosh" | "pop" | "ding" | "riser" | "click";
+export type ClipBgmMode = "none" | "ambient";
+
+export interface ClipSceneCue {
+  start: number;
+  end: number;
+  cue: string;
+  label: string;
+}
+
+export interface ClipSubtitleCue {
+  start: number;
+  end: number;
+  words: string[];
+}
+
+export interface ClipSfxEvent {
+  time: number;
+  sfx: ClipSfxType;
+  volume: number;
+}
+
+export interface ClipCandidate {
+  id: string;
+  title: string;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  hookScore: number;
+  contentScore: number;
+  viralityScore: number;
+  totalScore: number;
+  reason: string;
+  sceneCues: ClipSceneCue[];
+  subtitles: ClipSubtitleCue[];
+  sfxEvents: ClipSfxEvent[];
+}
+
+export interface ClipperAnalyzeResult {
+  videoId: string;
+  sourceUrl: string;
+  title: string;
+  channel: string;
+  durationSec: number;
+  transcriptSource: "youtube_captions" | "gemini_asr";
+  captionLanguage: string;
+  candidates: ClipCandidate[];
+}
+
+export interface ClipQaReport {
+  codec: string;
+  sampleRate: number;
+  channels: number;
+  durationSec: number;
+  maxVolumeDb: number | null;
+  meanVolumeDb: number | null;
+  silenceCount: number;
+  passed: boolean;
+}
+
+export interface ClipTimelineJson {
+  job_id: string;
+  source_url: string;
+  clip_range: {
+    start_sec: number;
+    end_sec: number;
+    duration_sec: number;
+  };
+  bgm_mode: ClipBgmMode;
+  audio_output: {
+    path: string;
+    codec: string;
+    sample_rate: number;
+    bitrate: string;
+  };
+  scene_cues: ClipSceneCue[];
+  subtitles: ClipSubtitleCue[];
+  sfx_events: ClipSfxEvent[];
+}
+
+export interface ClipExportInfo {
+  clipId: string;
+  title: string;
+  fileName: string;
+  mp3Url: string;
+  jsonUrl: string;
+  sizeBytes: number;
+  qa: ClipQaReport;
+  sfxCount: number;
+  bgmMode: ClipBgmMode;
+}

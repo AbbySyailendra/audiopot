@@ -1,6 +1,24 @@
 import React, { useRef, useState } from "react";
-import { Upload, Sparkles, Music2, ChevronDown, ChevronUp, Loader2, Link2 } from "lucide-react";
+import {
+  Upload,
+  Sparkles,
+  Music2,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  Link2,
+  Scissors,
+  Download,
+  FileJson,
+} from "lucide-react";
 import { formatTime } from "../utils/lrcParser";
+import type {
+  ClipBgmMode,
+  ClipCandidate,
+  ClipExportInfo,
+  ClipperAnalyzeResult,
+} from "../types/studio";
+import { YouTubeClipperPanel } from "./YouTubeClipperPanel";
 
 export type TranscriptionEngine = "gemini" | "claude";
 
@@ -25,6 +43,16 @@ interface AudioUploadCardProps {
   onImportYoutube: (url: string) => Promise<void>;
   isImportingYoutube: boolean;
   youtubeError: string | null;
+  onAnalyzeClipper: (url: string) => Promise<void>;
+  isAnalyzingClipper: boolean;
+  clipperError: string | null;
+  clipperResult: ClipperAnalyzeResult | null;
+  importingClipId: string | null;
+  lastClipExport: ClipExportInfo | null;
+  onImportClip: (
+    candidate: ClipCandidate,
+    options: { includeSfx: boolean; bgmMode: ClipBgmMode }
+  ) => Promise<void>;
   onTranscribe: () => void;
   onLoadDemo: () => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
@@ -51,6 +79,13 @@ export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
   onImportYoutube,
   isImportingYoutube,
   youtubeError,
+  onAnalyzeClipper,
+  isAnalyzingClipper,
+  clipperError,
+  clipperResult,
+  importingClipId,
+  lastClipExport,
+  onImportClip,
   onTranscribe,
   onLoadDemo,
   fileInputRef,
@@ -80,11 +115,17 @@ export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
   const handleYoutubeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = youtubeUrl.trim();
-    if (!trimmed || isImportingYoutube || isTranscribing) return;
+    if (!trimmed || isBusy) return;
     await onImportYoutube(trimmed);
   };
 
-  const isBusy = isTranscribing || isImportingYoutube;
+  const handleClipperClick = async () => {
+    const trimmed = youtubeUrl.trim();
+    if (!trimmed || isBusy) return;
+    await onAnalyzeClipper(trimmed);
+  };
+
+  const isBusy = isTranscribing || isImportingYoutube || isAnalyzingClipper || Boolean(importingClipId);
 
   return (
     <section className="rounded-xl border border-white/[0.08] bg-[#12151E] p-4 sm:p-5 space-y-4">
@@ -107,12 +148,12 @@ export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
                 </span>
               </div>
               <p className="text-sm text-slate-400 leading-relaxed">
-                Tempel tautan video YouTube untuk langsung mengunduhnya menjadi file MP3 dan memproses lirik otomatis di studio.
+                Tempel tautan video YouTube untuk mengunduh MP3 penuh, atau klik <span className="text-slate-200 font-medium">Clipper AI</span> agar sistem membaca momen menarik otomatis lengkap dengan skor Hook, Konten, dan Virality.
               </p>
               {showEngineSelector && (
                 <div className="pt-1 flex flex-wrap items-center gap-2 text-xs">
                   <label htmlFor="import-engine-select" className="text-slate-400">
-                    Mesin Transkrip:
+                    Mesin AI:
                   </label>
                   <select
                     id="import-engine-select"
@@ -159,20 +200,40 @@ export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
                 className="w-full h-11 pl-9 pr-3 rounded-lg bg-[#0B0D12] border border-white/15 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-60"
               />
             </div>
-            <button
-              type="submit"
-              disabled={!youtubeUrl.trim() || isBusy}
-              className="inline-flex items-center justify-center gap-2 h-11 px-5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
-            >
-              {isImportingYoutube ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Mengunduh MP3...
-                </>
-              ) : (
-                "Import ke MP3"
-              )}
-            </button>
+            <div className="flex flex-wrap sm:flex-nowrap gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleClipperClick}
+                disabled={!youtubeUrl.trim() || isBusy}
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 h-11 px-4 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
+              >
+                {isAnalyzingClipper ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Menganalisis...
+                  </>
+                ) : (
+                  <>
+                    <Scissors className="w-4 h-4" />
+                    Clipper AI
+                  </>
+                )}
+              </button>
+              <button
+                type="submit"
+                disabled={!youtubeUrl.trim() || isBusy}
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 h-11 px-4 rounded-lg border border-white/15 hover:bg-white/[0.08] disabled:opacity-50 text-slate-100 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
+              >
+                {isImportingYoutube ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Mengunduh...
+                  </>
+                ) : (
+                  "Import MP3 Penuh"
+                )}
+              </button>
+            </div>
           </form>
 
           {youtubeError && (
@@ -180,6 +241,15 @@ export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
               {youtubeError}
             </div>
           )}
+
+          <YouTubeClipperPanel
+            isAnalyzing={isAnalyzingClipper}
+            error={clipperError}
+            result={clipperResult}
+            importingClipId={importingClipId}
+            lastClipExport={lastClipExport}
+            onImportClip={onImportClip}
+          />
         </div>
       ) : !fileName ? (
         <div
@@ -350,6 +420,37 @@ export const AudioUploadCard: React.FC<AudioUploadCardProps> = ({
                 placeholder="Tempel lirik baris demi baris di sini..."
                 className="w-full rounded-lg bg-[#0B0D12] border border-white/15 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
               />
+            </div>
+          )}
+
+          {lastClipExport && lastClipExport.fileName === fileName && (
+            <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <span className="text-emerald-100 font-mono text-[11px]">
+                QA Klip: {lastClipExport.qa.codec.toUpperCase()} · {lastClipExport.qa.sampleRate} Hz
+                {lastClipExport.qa.maxVolumeDb !== null
+                  ? ` · max ${lastClipExport.qa.maxVolumeDb.toFixed(1)} dB`
+                  : ""}{" "}
+                · {lastClipExport.sfxCount} SFX
+                {lastClipExport.bgmMode === "ambient" ? " · Ambient Ducking" : ""}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={lastClipExport.mp3Url}
+                  download={lastClipExport.fileName}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold transition-colors"
+                >
+                  <Download className="w-3 h-3" />
+                  Unduh MP3
+                </a>
+                <a
+                  href={lastClipExport.jsonUrl}
+                  download={lastClipExport.fileName.replace(/\.mp3$/i, ".json")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-400/35 hover:bg-emerald-500/15 text-emerald-100 text-[11px] font-medium transition-colors"
+                >
+                  <FileJson className="w-3 h-3" />
+                  Timeline JSON
+                </a>
+              </div>
             </div>
           )}
 
