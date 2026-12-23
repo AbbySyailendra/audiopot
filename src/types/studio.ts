@@ -157,3 +157,60 @@ export interface ClipExportInfo {
   sfxCount: number;
   bgmMode: ClipBgmMode;
 }
+
+// ---- Nilai tambah editorial (narasi, framing, brand kit) ----
+
+export type NarrationSlot = "intro" | "outro";
+
+export interface NarrationTake {
+  blob: Blob;
+  url: string;
+}
+
+export interface TimelineSegment {
+  kind: "intro" | "clip" | "outro";
+  start: number;
+  end: number;
+}
+
+export interface KeyPoint {
+  id: string;
+  time: number;
+  text: string;
+}
+
+export interface DalilCard {
+  id: string;
+  startTime: number;
+  endTime: number;
+  arabic: string;
+  translation: string;
+  reference: string;
+  /** Kartu hanya dirender setelah rujukan diperiksa manual oleh pengguna. */
+  verified: boolean;
+}
+
+export interface BrandKit {
+  channelName: string;
+  tagline: string;
+  logoDataUrl: string | null;
+  hookSeconds: number;
+  playSting: boolean;
+}
+
+export interface EditorialConfig {
+  enabled: boolean;
+  speakerName: string;
+  kajianTitle: string;
+  sourceLabel: string;
+  sourceUrl: string;
+  hookText: string;
+  introScript: string;
+  outroScript: string;
+  keyPoints: KeyPoint[];
+  dalils: DalilCard[];
+  brand: BrandKit;
+  segments: TimelineSegment[];
+}
+
+export type EditorialRenderState = EditorialConfig & { timelineStart: number };

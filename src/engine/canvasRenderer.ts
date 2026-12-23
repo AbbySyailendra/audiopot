@@ -1,4 +1,10 @@
-import type { LyricLine, VisualConfig } from "../types/studio";
+import type {
+  DalilCard,
+  EditorialRenderState,
+  KeyPoint,
+  LyricLine,
+  VisualConfig,
+} from "../types/studio";
 import { COLOR_THEMES, LYRIC_FONTS, type ThemePalette } from "./themes";
 
 interface Particle {
@@ -38,6 +44,8 @@ export class LyricVideoRenderer {
   private loadedCoverUrl: string | null = null;
   private backgroundImage: HTMLImageElement | null = null;
   private loadedBackgroundUrl: string | null = null;
+  private logoImage: HTMLImageElement | null = null;
+  private loadedLogoUrl: string | null = null;
   private vinylAngle = 0;
   private prismAngle = 0;
 
@@ -176,8 +184,11 @@ export class LyricVideoRenderer {
     lyrics: LyricLine[],
     config: VisualConfig,
     freqData: Uint8Array | null,
-    isPlaying: boolean
+    isPlaying: boolean,
+    editorial: EditorialRenderState | null = null
   ) {
+    const ed = editorial && editorial.enabled ? editorial : null;
+    this.syncLogoImage(ed ? ed.brand.logoDataUrl : null);
     this.syncCoverImage(config.coverArtUrl);
     this.syncBackgroundImage(config.backgroundImageUrl);
     const theme = COLOR_THEMES[config.colorTheme];
@@ -275,8 +286,20 @@ export class LyricVideoRenderer {
       this.drawTitleOverlay(ctx, width, height, currentTime, config, theme, metrics);
     }
 
+    // Lapisan editorial: hook pembuka, konteks narasi, poin kunci, kartu dalil.
+    // Hook dan kartu dalil mengambil alih tengah layar, jadi lirik disembunyikan sementara.
+    let lyricsHidden = false;
+    if (ed) {
+      lyricsHidden = this.drawEditorial(ctx, width, height, currentTime, ed, theme);
+    }
+
     // Running lyrics overlay
-    this.drawLyrics(ctx, width, height, currentTime, lyrics, config, theme, metrics);
+    if (!lyricsHidden) {
+      this.drawLyrics(ctx, width, height, currentTime, lyrics, config, theme, metrics);
+    }
+    if (ed && lyricsHidden) {
+      this.drawEditorialForeground(ctx, width, height, currentTime, ed, theme);
+    }
 
     ctx.restore();
   }
@@ -763,6 +786,393 @@ export class LyricVideoRenderer {
       ctx.font = `500 ${artistSize}px "DM Sans", sans-serif`;
       ctx.fillText(config.artistName.trim(), textX, padY + titleSize + 6);
     }
+    ctx.restore();
+  }
+
+  private syncLogoImage(url: string | null) {
+    if (url === this.loadedLogoUrl) return;
+    this.loadedLogoUrl = url;
+    this.logoImage = null;
+    if (!url) return;
+    const img = new Image();
+    img.onload = () => {
+      if (this.loadedLogoUrl === url) this.logoImage = img;
+    };
+    img.src = url;
+  }
+
+  private fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+    if (ctx.measureText(text).width <= maxWidth) return text;
+    let cut = text;
+    while (cut.length > 1 && ctx.measureText(`${cut}…`).width > maxWidth) {
+      cut = cut.slice(0, -1);
+    }
+    return `${cut.trimEnd()}…`;
+  }
+
+  private hookAlpha(t: number, ed: EditorialRenderState): number {
+    if (!ed.hookText.trim()) return 0;
+    const dur = Math.max(1.5, ed.brand.hookSeconds);
+    const local = t - ed.timelineStart;
+    if (local < 0 || local > dur) return 0;
+    return Math.max(0, Math.min(1, local / 0.25, (dur - local) / 0.5));
+  }
+
+  private activeDalil(t: number, ed: EditorialRenderState): DalilCard | null {
+    return (
+      ed.dalils.find(
+        (d) =>
+          d.verified &&
+          t >= d.startTime &&
+          t <= d.endTime &&
+          (d.arabic.trim() || d.translation.trim())
+      ) || null
+    );
+  }
+
+  /** Menggambar lapisan editorial di bawah lirik. Mengembalikan true bila lirik harus disembunyikan. */
+  private drawEditorial(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    t: number,
+    ed: EditorialRenderState,
+    theme: ThemePalette
+  ): boolean {
+    const u = Math.min(w, h);
+    const isPortrait = h > w;
+    const hookA = this.hookAlpha(t, ed);
+    const dalil = this.activeDalil(t, ed);
+    const takeover = hookA > 0 || dalil !== null;
+
+    this.drawBrandBlock(ctx, w, h, ed, theme);
+
+    if (takeover) return true;
+
+    const seg = ed.segments.find((s) => t >= s.start && t < s.end);
+    const kind = seg ? seg.kind : "clip";
+    const topY = h * (isPortrait ? 0.2 : 0.15);
+
+    if (seg && kind !== "clip") {
+      // Blok konteks selama narasi: memberi tahu penonton apa yang akan/baru saja didengar.
+      const fade = Math.max(0, Math.min(1, (t - seg.start) / 0.4, (seg.end - t) / 0.4));
+      const label = kind === "intro" ? "PENGANTAR" : "PENUTUP";
+      const title = ed.kajianTitle.trim();
+      const sub =
+        kind === "outro" && ed.brand.tagline.trim()
+          ? ed.brand.tagline.trim()
+          : ed.speakerName.trim()
+          ? `Kajian bersama ${ed.speakerName.trim()}`
+          : "";
+
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      let y = topY;
+
+      const labelSize = Math.round(u * 0.02);
+      ctx.font = `700 ${labelSize}px "Plus Jakarta Sans", sans-serif`;
+      const pillW = ctx.measureText(label).width + labelSize * 2.2;
+      const pillH = labelSize * 2;
+      ctx.fillStyle = theme.primary;
+      ctx.beginPath();
+      ctx.roundRect(w / 2 - pillW / 2, y - pillH / 2, pillW, pillH, pillH / 2);
+      ctx.fill();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillText(label, w / 2, y + 1);
+      y += pillH / 2 + u * 0.035;
+
+      ctx.shadowColor = "rgba(0,0,0,0.7)";
+      ctx.shadowBlur = 12;
+      if (title) {
+        const titleSize = Math.round(u * 0.036);
+        ctx.font = `700 ${titleSize}px "Plus Jakarta Sans", sans-serif`;
+        ctx.fillStyle = theme.text;
+        const rows = this.wrapLines(ctx, title, w * 0.8).slice(0, 2);
+        rows.forEach((row, i) => {
+          ctx.fillText(i === 1 ? this.fitText(ctx, row, w * 0.8) : row, w / 2, y);
+          y += titleSize * 1.25;
+        });
+      }
+      if (sub) {
+        const subSize = Math.round(u * 0.024);
+        ctx.font = `500 ${subSize}px "DM Sans", sans-serif`;
+        ctx.fillStyle = theme.accent;
+        ctx.fillText(this.fitText(ctx, sub, w * 0.8), w / 2, y + subSize * 0.2);
+      }
+      ctx.restore();
+      return false;
+    }
+
+    // Poin kunci selama klip ceramah.
+    const points = ed.keyPoints
+      .filter((k) => k.text.trim())
+      .sort((a, b) => a.time - b.time);
+    let activePoint: KeyPoint | null = null;
+    let activeNo = 0;
+    for (let i = 0; i < points.length; i++) {
+      const next = points[i + 1];
+      const end = Math.min(points[i].time + 7, next ? next.time : Infinity);
+      if (t >= points[i].time && t < end) {
+        activePoint = points[i];
+        activeNo = i + 1;
+      }
+    }
+    if (activePoint) {
+      const local = t - activePoint.time;
+      const next = points[activeNo];
+      const end = Math.min(activePoint.time + 7, next ? next.time : Infinity);
+      const fade = Math.max(0, Math.min(1, local / 0.35, (end - t) / 0.35));
+      const slide = (1 - Math.min(1, local / 0.35)) * u * 0.02;
+
+      ctx.save();
+      ctx.globalAlpha = fade;
+      const textSize = Math.round(u * 0.03);
+      const labelSize = Math.round(u * 0.018);
+      ctx.font = `600 ${textSize}px "Plus Jakarta Sans", sans-serif`;
+      const maxTextW = w * (isPortrait ? 0.78 : 0.62);
+      const rows = this.wrapLines(ctx, activePoint.text.trim(), maxTextW).slice(0, 3);
+      if (rows.length === 3) rows[2] = this.fitText(ctx, rows[2], maxTextW);
+      const textW = Math.max(...rows.map((r) => ctx.measureText(r).width), u * 0.2);
+      const padX = u * 0.035;
+      const padY = u * 0.022;
+      const lineH = textSize * 1.3;
+      const boxW = textW + padX * 2 + 6;
+      const boxH = labelSize * 1.6 + rows.length * lineH + padY * 2;
+      const boxX = (w - boxW) / 2;
+      const boxY = topY - u * 0.03 - slide;
+
+      ctx.fillStyle = "rgba(8,10,16,0.78)";
+      ctx.beginPath();
+      ctx.roundRect(boxX, boxY, boxW, boxH, 14);
+      ctx.fill();
+      ctx.fillStyle = theme.primary;
+      ctx.beginPath();
+      ctx.roundRect(boxX, boxY, 6, boxH, [14, 0, 0, 14]);
+      ctx.fill();
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.font = `700 ${labelSize}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillStyle = theme.accent;
+      ctx.fillText(`POIN ${activeNo}`, boxX + padX + 6, boxY + padY);
+      ctx.font = `600 ${textSize}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillStyle = theme.text;
+      rows.forEach((row, i) => {
+        ctx.fillText(row, boxX + padX + 6, boxY + padY + labelSize * 1.6 + i * lineH);
+      });
+      ctx.restore();
+    }
+    return false;
+  }
+
+  /** Hook pembuka atau kartu dalil: tampil di tengah, menggantikan lirik. */
+  private drawEditorialForeground(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    t: number,
+    ed: EditorialRenderState,
+    theme: ThemePalette
+  ) {
+    const u = Math.min(w, h);
+    const hookA = this.hookAlpha(t, ed);
+
+    if (hookA > 0) {
+      const local = t - ed.timelineStart;
+      const scale = 0.94 + 0.06 * Math.min(1, local / 0.35);
+      ctx.save();
+      ctx.fillStyle = `rgba(0,0,0,${0.42 * hookA})`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalAlpha = hookA;
+      ctx.translate(w / 2, h / 2);
+      ctx.scale(scale, scale);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      const hookSize = Math.round(u * 0.064);
+      ctx.font = `800 ${hookSize}px "Plus Jakarta Sans", sans-serif`;
+      const rows = this.wrapLines(ctx, ed.hookText.trim(), w * 0.82).slice(0, 4);
+      const lineH = hookSize * 1.18;
+      const blockH = rows.length * lineH;
+
+      const channel = ed.brand.channelName.trim();
+      if (channel) {
+        const chSize = Math.round(u * 0.022);
+        ctx.font = `700 ${chSize}px "Plus Jakarta Sans", sans-serif`;
+        ctx.fillStyle = theme.accent;
+        ctx.fillText(channel.toUpperCase(), 0, -blockH / 2 - chSize * 2.4);
+        ctx.fillStyle = theme.primary;
+        ctx.fillRect(-u * 0.04, -blockH / 2 - chSize * 1.1, u * 0.08, 3);
+      }
+
+      ctx.font = `800 ${hookSize}px "Plus Jakarta Sans", sans-serif`;
+      ctx.shadowColor = "rgba(0,0,0,0.8)";
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = theme.text;
+      rows.forEach((row, i) => {
+        ctx.fillText(row, 0, -blockH / 2 + lineH / 2 + i * lineH);
+      });
+      ctx.restore();
+      return;
+    }
+
+    const dalil = this.activeDalil(t, ed);
+    if (!dalil) return;
+
+    const fade = Math.max(
+      0,
+      Math.min(1, (t - dalil.startTime) / 0.4, (dalil.endTime - t) / 0.4)
+    );
+    const cardW = w * 0.84;
+    const innerW = cardW - u * 0.1;
+    const arabicSize = Math.round(u * 0.052);
+    const transSize = Math.round(u * 0.028);
+    const refSize = Math.round(u * 0.022);
+    const arabicFont = `700 ${arabicSize}px "Amiri", "Noto Naskh Arabic", "Traditional Arabic", serif`;
+    const transFont = `italic 500 ${transSize}px "DM Sans", sans-serif`;
+
+    ctx.save();
+    ctx.font = arabicFont;
+    const arabicRows = dalil.arabic.trim() ? this.wrapLines(ctx, dalil.arabic.trim(), innerW) : [];
+    ctx.font = transFont;
+    const transRows = dalil.translation.trim()
+      ? this.wrapLines(ctx, `“${dalil.translation.trim()}”`, innerW)
+      : [];
+    const arabicLineH = arabicSize * 1.75;
+    const transLineH = transSize * 1.4;
+    const gap = u * 0.025;
+    const padY = u * 0.045;
+    const hasRef = Boolean(dalil.reference.trim());
+    const contentH =
+      arabicRows.length * arabicLineH +
+      (arabicRows.length && transRows.length ? gap : 0) +
+      transRows.length * transLineH +
+      (hasRef ? gap + refSize * 1.4 : 0);
+    const cardH = contentH + padY * 2;
+    const cardX = (w - cardW) / 2;
+    const cardY = (h - cardH) / 2;
+
+    ctx.fillStyle = `rgba(0,0,0,${0.55 * fade})`;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = "rgba(10,13,20,0.9)";
+    ctx.beginPath();
+    ctx.roundRect(cardX, cardY, cardW, cardH, 20);
+    ctx.fill();
+    ctx.strokeStyle = theme.primary;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    let y = cardY + padY;
+
+    if (arabicRows.length) {
+      ctx.save();
+      ctx.direction = "rtl";
+      ctx.font = arabicFont;
+      ctx.fillStyle = theme.text;
+      arabicRows.forEach((row) => {
+        ctx.fillText(row, w / 2, y + arabicLineH / 2);
+        y += arabicLineH;
+      });
+      ctx.restore();
+      if (transRows.length) y += gap;
+    }
+    if (transRows.length) {
+      ctx.font = transFont;
+      ctx.fillStyle = theme.text;
+      ctx.globalAlpha = fade * 0.92;
+      transRows.forEach((row) => {
+        ctx.fillText(row, w / 2, y + transLineH / 2);
+        y += transLineH;
+      });
+      ctx.globalAlpha = fade;
+    }
+    if (hasRef) {
+      y += gap;
+      ctx.font = `700 ${refSize}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillStyle = theme.accent;
+      ctx.fillText(this.fitText(ctx, dalil.reference.trim(), innerW), w / 2, y + refSize * 0.7);
+    }
+    ctx.restore();
+  }
+
+  /** Identitas kanal + atribusi sumber, tampil sepanjang video. */
+  private drawBrandBlock(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    ed: EditorialRenderState,
+    theme: ThemePalette
+  ) {
+    const channel = ed.brand.channelName.trim();
+    const source = ed.sourceLabel.trim() ? `Sumber: ${ed.sourceLabel.trim()}` : "";
+    if (!channel && !source && !this.logoImage) return;
+
+    const u = Math.min(w, h);
+    const isPortrait = h > w;
+    const padX = Math.round(w * 0.045);
+    // Lanskap: pojok kanan atas. Potret: baris kedua di kiri, di bawah judul.
+    const top = isPortrait ? Math.round(h * 0.05 + u * 0.1) : Math.round(h * 0.05);
+    const logoSize = Math.round(u * 0.058);
+    const nameSize = Math.round(u * 0.024);
+    const srcSize = Math.round(u * 0.018);
+    const maxTextW = w * (isPortrait ? 0.7 : 0.36);
+
+    ctx.save();
+    ctx.textBaseline = "top";
+    ctx.shadowColor = "rgba(0,0,0,0.6)";
+    ctx.shadowBlur = 10;
+
+    let textX: number;
+    if (isPortrait) {
+      ctx.textAlign = "left";
+      textX = padX;
+      if (this.logoImage) {
+        this.drawLogo(ctx, padX, top, logoSize);
+        textX = padX + logoSize + 12;
+      }
+    } else {
+      ctx.textAlign = "right";
+      textX = w - padX;
+      if (this.logoImage) {
+        this.drawLogo(ctx, w - padX - logoSize, top, logoSize);
+        textX = w - padX - logoSize - 12;
+      }
+    }
+
+    let y = top + 2;
+    if (channel) {
+      ctx.font = `700 ${nameSize}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillStyle = theme.text;
+      ctx.globalAlpha = 0.92;
+      ctx.fillText(this.fitText(ctx, channel, maxTextW), textX, y);
+      y += nameSize + 6;
+    }
+    if (source) {
+      ctx.font = `500 ${srcSize}px "DM Sans", sans-serif`;
+      ctx.fillStyle = theme.accent;
+      ctx.globalAlpha = 0.78;
+      ctx.fillText(this.fitText(ctx, source, maxTextW), textX, y);
+    }
+    ctx.restore();
+  }
+
+  private drawLogo(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
+    if (!this.logoImage) return;
+    const img = this.logoImage;
+    const scale = Math.max(size / img.width, size / img.height);
+    const dw = img.width * scale;
+    const dh = img.height * scale;
+    ctx.save();
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.roundRect(x, y, size, size, size * 0.22);
+    ctx.clip();
+    ctx.drawImage(img, x + (size - dw) / 2, y + (size - dh) / 2, dw, dh);
     ctx.restore();
   }
 

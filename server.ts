@@ -1554,6 +1554,152 @@ ${transcriptText}
     }
   );
 
+  // Draf naskah editorial (hook, narasi pembuka/penutup, poin kunci) dari transkrip klip.
+  // Hasilnya hanya draf: pengguna menyunting lalu membacakannya dengan suara sendiri.
+  app.post("/api/editorial-draft", async (req, res) => {
+    try {
+      const body = req.body as {
+        engine?: "gemini" | "claude";
+        title?: string;
+        speaker?: string;
+        lines?: Array<{ start?: number; end?: number; text?: string }>;
+      };
+      const lines = (Array.isArray(body.lines) ? body.lines : [])
+        .filter((l) => typeof l.text === "string" && l.text.trim())
+        .slice(0, 400);
+      if (lines.length === 0) {
+        res.status(422).json({
+          error: "Belum ada transkrip klip. Transkrip dulu audionya sebelum membuat draf.",
+        });
+        return;
+      }
+
+      let engine: "gemini" | "claude" = body.engine === "claude" ? "claude" : "gemini";
+      if (engine === "gemini" && !hasConfiguredGeminiKey() && hasConfiguredClaudeKey()) engine = "claude";
+      if (engine === "claude" && !hasConfiguredClaudeKey() && hasConfiguredGeminiKey()) engine = "gemini";
+      if (engine === "gemini" ? !hasConfiguredGeminiKey() : !hasConfiguredClaudeKey()) {
+        res.status(503).json({
+          error: "API key AI belum diatur di server (GEMINI_API_KEY atau ANTHROPIC_API_KEY).",
+        });
+        return;
+      }
+
+      const transcript = lines
+        .map((l) => `[${Number(l.start || 0).toFixed(1)}] ${String(l.text).trim()}`)
+        .join("\n")
+        .slice(0, 24000);
+      const draftPrompt = [
+        "Berikut transkrip potongan ceramah/kajian berbahasa Indonesia. Angka dalam kurung siku adalah detik pada timeline video.",
+        body.title ? `Judul klip: ${String(body.title).slice(0, 200)}` : "",
+        body.speaker ? `Pembicara: ${String(body.speaker).slice(0, 120)}` : "",
+        "",
+        "Tulis draf untuk kreator yang akan MEMBACAKAN narasinya sendiri sebagai pengantar dan penutup klip ini:",
+        "- hook: satu kalimat pembuka (maks 12 kata), berupa pertanyaan atau pernyataan yang jujur menggambarkan isi klip. Jangan clickbait.",
+        "- introScript: 2-4 kalimat (sekitar 15-25 detik dibaca). Beri konteks: tema apa, mengapa relevan bagi pendengar, apa yang perlu diperhatikan. Sudut pandang kreator ('kita', 'saya'), bukan mengatasnamakan pembicara.",
+        "- outroScript: 1-3 kalimat refleksi singkat atau ajakan mengamalkan, ditutup ajakan menonton ceramah lengkap di sumber aslinya.",
+        "- keyPoints: 3-5 poin ringkas (maks 14 kata per poin) dengan 'time' = detik saat poin itu mulai dibahas, ambil dari angka pada transkrip.",
+        "",
+        "Aturan ketat: hanya gunakan isi transkrip. JANGAN mengarang ayat, hadis, nama kitab, kutipan ulama, atau fakta yang tidak ada di transkrip. Jangan menambah hukum/fatwa. Bahasa Indonesia yang santun dan natural diucapkan.",
+        "",
+        "Transkrip:",
+        transcript,
+      ]
+        .filter((part, idx) => part !== "" || idx === 3 || idx === 9 || idx === 11)
+        .join("\n");
+
+      type RawDraft = {
+        hook?: unknown;
+        introScript?: unknown;
+        outroScript?: unknown;
+        keyPoints?: Array<{ time?: unknown; text?: unknown }>;
+      };
+      let parsed: RawDraft = {};
+
+      if (engine === "claude") {
+        const claudeModel = (process.env.CLAUDE_MODEL || "claude-sonnet-4-20250514").trim();
+        const claudeRes = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-api-key": process.env.ANTHROPIC_API_KEY as string,
+            "anthropic-version": "2023-06-01",
+          },
+          body: JSON.stringify({
+            model: claudeModel,
+            max_tokens: 2048,
+            system:
+              "You are an editorial script assistant. Respond strictly with valid JSON matching { \"hook\": string, \"introScript\": string, \"outroScript\": string, \"keyPoints\": [{ \"time\": number, \"text\": string }] }.",
+            messages: [{ role: "user", content: draftPrompt }],
+          }),
+        });
+        const claudePayload = (await claudeRes.json()) as {
+          error?: { message?: string };
+          content?: Array<{ type?: string; text?: string }>;
+        };
+        if (!claudeRes.ok) {
+          res.status(claudeRes.status).json({
+            error: claudePayload.error?.message || "Draf editorial via Claude API gagal.",
+          });
+          return;
+        }
+        const textBlock = (claudePayload.content || [])
+          .filter((b) => b.type === "text" && typeof b.text === "string")
+          .map((b) => b.text)
+          .join("\n");
+        parsed = JSON.parse(extractJsonObject(textBlock)) as RawDraft;
+      } else {
+        const { ai } = getGeminiClients();
+        const interaction = await ai.interactions.create({
+          model: "gemini-helium",
+          input: draftPrompt,
+          system_instruction:
+            "You are an editorial script assistant. Return clean JSON matching the requested schema.",
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                hook: { type: "string" },
+                introScript: { type: "string" },
+                outroScript: { type: "string" },
+                keyPoints: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      time: { type: "number" },
+                      text: { type: "string" },
+                    },
+                    required: ["time", "text"],
+                  },
+                },
+              },
+              required: ["hook", "introScript", "outroScript", "keyPoints"],
+            },
+          },
+          store: false,
+        });
+        parsed = JSON.parse(interaction.output_text?.trim() || "{}") as RawDraft;
+      }
+
+      const asText = (v: unknown, max: number) =>
+        typeof v === "string" ? v.trim().slice(0, max) : "";
+      res.json({
+        hook: asText(parsed.hook, 160),
+        introScript: asText(parsed.introScript, 900),
+        outroScript: asText(parsed.outroScript, 600),
+        keyPoints: (Array.isArray(parsed.keyPoints) ? parsed.keyPoints : [])
+          .map((k) => ({ time: Number(k?.time), text: asText(k?.text, 140) }))
+          .filter((k) => Number.isFinite(k.time) && k.time >= 0 && k.text)
+          .slice(0, 6),
+      });
+    } catch (err) {
+      console.error("Editorial draft failed:", err);
+      res.status(500).json({ error: "Gagal membuat draf editorial. Coba lagi." });
+    }
+  });
+
   app.post("/api/transcribe", async (req, res) => {
     try {
       const body = req.body as TranscribePayload;

@@ -5,6 +5,7 @@ import { VideoPreviewStage } from "./components/VideoPreviewStage";
 import { LyricEditorPanel } from "./components/LyricEditorPanel";
 import { VisualInspector } from "./components/VisualInspector";
 import { DocumentationPage } from "./components/DocumentationPage";
+import { EditorialPanel } from "./components/EditorialPanel";
 import { LyricVideoRenderer } from "./engine/canvasRenderer";
 import { ASPECT_DIMENSIONS } from "./engine/themes";
 import type {
@@ -15,12 +16,27 @@ import type {
   ClipSubtitleCue,
   ClipTimelineJson,
   ClipperAnalyzeResult,
+  BrandKit,
+  EditorialConfig,
+  EditorialRenderState,
   LyricLine,
+  NarrationSlot,
+  NarrationTake,
+  TimelineSegment,
   TranscriptionResult,
   VisualConfig,
 } from "./types/studio";
 import { buildWordsForLine, parseLrcOrPlainLyrics } from "./utils/lrcParser";
 import { createDemoTrackWavBlob, DEMO_COVER_URL, DEMO_LYRICS } from "./utils/audioDemo";
+import { composeTimelineAudio } from "./utils/composeAudio";
+import {
+  buildNarrationLines,
+  createEditorialConfig,
+  isNarrationLine,
+  loadBrandKit,
+  saveBrandKit,
+  shiftLines,
+} from "./utils/editorial";
 
 function getInitialStepFromPath(): StudioStep {
   if (typeof window === "undefined") return "upload";
@@ -114,7 +130,7 @@ function subtitleCuesToLyricLines(cues: ClipSubtitleCue[]): LyricLine[] {
 
 export default function App() {
   const [activeStep, setActiveStep] = useState<StudioStep>(getInitialStepFromPath);
-  const [inspectorTab, setInspectorTab] = useState<"lyrics" | "visual">("lyrics");
+  const [inspectorTab, setInspectorTab] = useState<"lyrics" | "visual" | "editorial">("lyrics");
   const [highlightTrim, setHighlightTrim] = useState<boolean>(false);
 
   useEffect(() => {
@@ -200,6 +216,17 @@ export default function App() {
     lyricSizeScale: 1,
   });
 
+  const [editorial, setEditorial] = useState<EditorialConfig>(() =>
+    createEditorialConfig(loadBrandKit())
+  );
+  const [narrationTakes, setNarrationTakes] = useState<
+    Record<NarrationSlot, NarrationTake | null>
+  >({ intro: null, outro: null });
+  const [isComposing, setIsComposing] = useState<boolean>(false);
+  const [composeError, setComposeError] = useState<string | null>(null);
+  const [isDrafting, setIsDrafting] = useState<boolean>(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
+
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number>(0);
   const [exportStatusText, setExportStatusText] = useState<string | null>(null);
@@ -233,6 +260,50 @@ export default function App() {
   const trimStartRef = useRef<number>(trimStart);
   const trimEndRef = useRef<number>(trimEnd);
   const playOnlyTrimmedRef = useRef<boolean>(playOnlyTrimmed);
+
+  // Klip asli (tanpa narasi) disimpan agar narasi bisa direkam ulang tanpa menumpuk.
+  const baseAudioRef = useRef<Blob | null>(null);
+  const clipOffsetRef = useRef<number>(0);
+  const composeSeqRef = useRef<number>(0);
+  const takesRef = useRef<Record<NarrationSlot, NarrationTake | null>>(narrationTakes);
+  const audioUrlRef = useRef<string | null>(audioUrl);
+  const lastClipExportRef = useRef<ClipExportInfo | null>(lastClipExport);
+  const editorialRef = useRef<EditorialRenderState>({ ...editorial, timelineStart: 0 });
+
+  useEffect(() => {
+    audioUrlRef.current = audioUrl;
+  }, [audioUrl]);
+
+  useEffect(() => {
+    lastClipExportRef.current = lastClipExport;
+  }, [lastClipExport]);
+
+  useEffect(() => {
+    editorialRef.current = { ...editorial, timelineStart: trimStart };
+  }, [editorial, trimStart]);
+
+  useEffect(() => {
+    saveBrandKit(editorial.brand);
+  }, [editorial.brand]);
+
+  useEffect(() => {
+    // Kanvas hanya memakai font yang sudah dimuat; muat font Arab untuk kartu dalil.
+    void document.fonts?.load('700 32px "Amiri"').catch(() => undefined);
+  }, []);
+
+  // Teks narasi di layar selalu mengikuti naskah dan posisi segmen narasi.
+  useEffect(() => {
+    const narrationLines = buildNarrationLines(
+      editorial.segments,
+      editorial.introScript,
+      editorial.outroScript
+    );
+    setLyrics((prev) => {
+      const clipLines = prev.filter((line) => !isNarrationLine(line));
+      if (narrationLines.length === 0 && clipLines.length === prev.length) return prev;
+      return [...clipLines, ...narrationLines].sort((a, b) => a.startTime - b.startTime);
+    });
+  }, [editorial.segments, editorial.introScript, editorial.outroScript]);
 
   useEffect(() => {
     lyricsRef.current = lyrics;
@@ -368,7 +439,8 @@ export default function App() {
             lyricsRef.current,
             configRef.current,
             freqDataRef.current,
-            isPlayingRef.current
+            isPlayingRef.current,
+            editorialRef.current
           );
 
           if (audioEl && now - lastUiSync > 70) {
@@ -391,6 +463,189 @@ export default function App() {
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, []);
+
+  const resetComposition = useCallback((base: Blob, context: Partial<EditorialConfig> = {}) => {
+    baseAudioRef.current = base;
+    clipOffsetRef.current = 0;
+    composeSeqRef.current += 1;
+    Object.values(takesRef.current).forEach((take) => {
+      if (take) URL.revokeObjectURL(take.url);
+    });
+    takesRef.current = { intro: null, outro: null };
+    setNarrationTakes(takesRef.current);
+    setIsComposing(false);
+    setComposeError(null);
+    setDraftError(null);
+    setEditorial((prev) => ({
+      ...createEditorialConfig(prev.brand),
+      enabled: prev.enabled,
+      ...context,
+    }));
+  }, []);
+
+  const recompose = useCallback(
+    async (takes: Record<NarrationSlot, NarrationTake | null>, sting: boolean) => {
+      const base = baseAudioRef.current;
+      if (!base) return;
+      const seq = ++composeSeqRef.current;
+      setIsComposing(true);
+      setComposeError(null);
+      try {
+        let nextBlob: Blob = base;
+        let nextOffset = 0;
+        let segments: TimelineSegment[] = [];
+        if (takes.intro || takes.outro) {
+          const result = await composeTimelineAudio({
+            clip: base,
+            intro: takes.intro?.blob ?? null,
+            outro: takes.outro?.blob ?? null,
+            sting,
+          });
+          nextBlob = result.blob;
+          nextOffset = result.clipOffset;
+          segments = result.segments;
+        }
+        if (seq !== composeSeqRef.current) return;
+
+        audioElRef.current?.pause();
+        setIsPlaying(false);
+
+        const nextUrl = URL.createObjectURL(nextBlob);
+        const nextDuration =
+          segments.length > 0
+            ? segments[segments.length - 1].end
+            : await probeAudioDuration(nextUrl);
+        if (seq !== composeSeqRef.current) {
+          URL.revokeObjectURL(nextUrl);
+          return;
+        }
+
+        const delta = nextOffset - clipOffsetRef.current;
+        clipOffsetRef.current = nextOffset;
+
+        // URL MP3 klip masih dipakai tombol unduh, jadi jangan dicabut di sini.
+        const prevUrl = audioUrlRef.current;
+        if (prevUrl && prevUrl !== lastClipExportRef.current?.mp3Url) {
+          URL.revokeObjectURL(prevUrl);
+        }
+
+        setAudioUrl(nextUrl);
+        setDuration(nextDuration);
+        setTrimStart(0);
+        setTrimEnd(nextDuration);
+        setCurrentTime(0);
+        setLyrics((prev) => shiftLines(prev.filter((line) => !isNarrationLine(line)), delta));
+        setEditorial((prev) => ({
+          ...prev,
+          segments,
+          keyPoints: prev.keyPoints.map((k) => ({
+            ...k,
+            time: Number(Math.max(0, k.time + delta).toFixed(1)),
+          })),
+          dalils: prev.dalils.map((d) => ({
+            ...d,
+            startTime: Number(Math.max(0, d.startTime + delta).toFixed(1)),
+            endTime: Number(Math.max(0, d.endTime + delta).toFixed(1)),
+          })),
+        }));
+      } catch (err: unknown) {
+        if (seq === composeSeqRef.current) {
+          setComposeError(
+            err instanceof Error ? err.message : "Gagal menggabungkan narasi dengan klip."
+          );
+        }
+      } finally {
+        if (seq === composeSeqRef.current) {
+          setIsComposing(false);
+        }
+      }
+    },
+    []
+  );
+
+  const handleTakeChange = useCallback(
+    (slot: NarrationSlot, blob: Blob | null) => {
+      if (isExportingRef.current || !baseAudioRef.current) return;
+      const prev = takesRef.current;
+      const prevTake = prev[slot];
+      if (prevTake) URL.revokeObjectURL(prevTake.url);
+      const next = {
+        ...prev,
+        [slot]: blob ? { blob, url: URL.createObjectURL(blob) } : null,
+      };
+      takesRef.current = next;
+      setNarrationTakes(next);
+      void recompose(next, editorialRef.current.brand.playSting);
+    },
+    [recompose]
+  );
+
+  const handleBrandChange = useCallback(
+    (patch: Partial<BrandKit>) => {
+      setEditorial((prev) => ({ ...prev, brand: { ...prev.brand, ...patch } }));
+      const takes = takesRef.current;
+      if (
+        typeof patch.playSting === "boolean" &&
+        (takes.intro || takes.outro) &&
+        !isExportingRef.current
+      ) {
+        void recompose(takes, patch.playSting);
+      }
+    },
+    [recompose]
+  );
+
+  const handleBeforeRecord = useCallback(() => {
+    audioElRef.current?.pause();
+    setIsPlaying(false);
+  }, []);
+
+  const handleDraftEditorial = useCallback(async () => {
+    const clipLines = lyricsRef.current.filter((line) => !isNarrationLine(line));
+    if (clipLines.length === 0 || isDrafting) return;
+    setIsDrafting(true);
+    setDraftError(null);
+    try {
+      const res = await fetch("/api/editorial-draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          engine: transcriptionEngine,
+          title: configRef.current.songTitle,
+          speaker: editorialRef.current.speakerName,
+          lines: clipLines.map((l) => ({ start: l.startTime, end: l.endTime, text: l.text })),
+        }),
+      });
+      const data = (await res.json()) as {
+        hook?: string;
+        introScript?: string;
+        outroScript?: string;
+        keyPoints?: Array<{ time: number; text: string }>;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal membuat draf editorial.");
+      }
+      setEditorial((prev) => ({
+        ...prev,
+        hookText: data.hook || prev.hookText,
+        introScript: data.introScript || prev.introScript,
+        outroScript: data.outroScript || prev.outroScript,
+        keyPoints:
+          prev.keyPoints.length > 0
+            ? prev.keyPoints
+            : (data.keyPoints || []).map((k, idx) => ({
+                id: `kp-ai-${Date.now()}-${idx}`,
+                time: Number(k.time.toFixed(1)),
+                text: k.text,
+              })),
+      }));
+    } catch (err: unknown) {
+      setDraftError(err instanceof Error ? err.message : "Gagal membuat draf editorial.");
+    } finally {
+      setIsDrafting(false);
+    }
+  }, [isDrafting, transcriptionEngine]);
 
   const runTranscription = useCallback(
     async (targetFile: File, targetDuration: number) => {
@@ -434,7 +689,13 @@ export default function App() {
         data = serverData;
 
         if (data && Array.isArray(data.lines) && data.lines.length > 0) {
-          setLyrics(data.lines);
+          // Transkrip dibuat dari klip asli, jadi digeser sejauh durasi narasi pembuka.
+          const clipLines = shiftLines(data.lines, clipOffsetRef.current);
+          setLyrics((prev) =>
+            [...prev.filter(isNarrationLine), ...clipLines].sort(
+              (a, b) => a.startTime - b.startTime
+            )
+          );
           setInspectorTab("lyrics");
           setActiveStep("lyrics");
         } else if (knownLyrics.trim()) {
@@ -483,6 +744,7 @@ export default function App() {
       const artist = metaOverride?.artist ?? parsed.artist;
       const detectedDuration = await probeAudioDuration(newUrl);
 
+      resetComposition(file);
       setAudioUrl(newUrl);
       setAudioFile(file);
       setFileName(file.name);
@@ -503,7 +765,7 @@ export default function App() {
         await runTranscription(file, detectedDuration);
       }
     },
-    [audioUrl, exportedVideoUrl, isExporting, runTranscription]
+    [audioUrl, exportedVideoUrl, isExporting, resetComposition, runTranscription]
   );
 
   const handleImportYoutube = useCallback(
@@ -642,6 +904,13 @@ export default function App() {
         const detectedDuration = data.qa.durationSec || (await probeAudioDuration(mp3Url));
         const clipLines = subtitleCuesToLyricLines(data.timeline.subtitles);
 
+        const channelName = clipperResult.channel || "";
+        resetComposition(mp3Blob, {
+          speakerName: channelName,
+          kajianTitle: clipperResult.title || "",
+          sourceLabel: [channelName, clipperResult.title].filter(Boolean).join(" — "),
+          sourceUrl: clipperResult.sourceUrl,
+        });
         setAudioUrl(mp3Url);
         setAudioFile(mp3File);
         setFileName(data.fileName);
@@ -682,7 +951,15 @@ export default function App() {
         setImportingClipId(null);
       }
     },
-    [audioUrl, clipperResult, exportedVideoUrl, importingClipId, isExporting, lastClipExport]
+    [
+      audioUrl,
+      clipperResult,
+      exportedVideoUrl,
+      importingClipId,
+      isExporting,
+      lastClipExport,
+      resetComposition,
+    ]
   );
 
   const handleLoadDemo = useCallback(async () => {
@@ -703,6 +980,7 @@ export default function App() {
     const demoUrl = URL.createObjectURL(demoBlob);
     const demoFile = new File([demoBlob], "Senja di Horizon (Demo).wav", { type: "audio/wav" });
 
+    resetComposition(demoBlob);
     setAudioUrl(demoUrl);
     setAudioFile(demoFile);
     setFileName("Senja di Horizon (Demo).wav");
@@ -737,7 +1015,7 @@ export default function App() {
         // Ignore autoplay block
       }
     }, 120);
-  }, [audioUrl, ensureAudioGraph, exportedVideoUrl, isExporting]);
+  }, [audioUrl, ensureAudioGraph, exportedVideoUrl, isExporting, resetComposition]);
 
   const handleSelectStep = useCallback(
     (step: StudioStep) => {
@@ -858,7 +1136,7 @@ export default function App() {
   const handleExportVideo = useCallback(async () => {
     const canvas = canvasRef.current;
     const audioEl = audioElRef.current;
-    if (!canvas || !audioEl || !audioUrl || isExporting) return;
+    if (!canvas || !audioEl || !audioUrl || isExporting || isComposing) return;
 
     if (activeStep === "docs") {
       setActiveStep("trim");
@@ -1007,7 +1285,16 @@ export default function App() {
       exportCanceledRef.current = true;
       recorder.stop();
     }
-  }, [activeStep, audioUrl, ensureAudioGraph, exportResolution, exportedVideoUrl, isExporting, trimStart]);
+  }, [
+    activeStep,
+    audioUrl,
+    ensureAudioGraph,
+    exportResolution,
+    exportedVideoUrl,
+    isComposing,
+    isExporting,
+    trimStart,
+  ]);
 
   const handleCancelExport = useCallback(() => {
     exportCanceledRef.current = true;
@@ -1309,7 +1596,7 @@ export default function App() {
 
               {/* Right Studio Inspector */}
               <aside className="rounded-xl border border-white/[0.08] bg-[#12151E] p-4 sm:p-5 flex flex-col">
-                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0B0D12] border border-white/[0.06] mb-4">
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#0B0D12] border border-white/[0.06] mb-4">
                   <button
                     type="button"
                     onClick={() => {
@@ -1340,6 +1627,20 @@ export default function App() {
                   >
                     Gaya Visual
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectorTab("editorial");
+                      setHighlightTrim(false);
+                    }}
+                    className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      inspectorTab === "editorial"
+                        ? "bg-[#1C202E] text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Nilai Tambah
+                  </button>
                 </div>
 
                 {inspectorTab === "lyrics" ? (
@@ -1363,10 +1664,30 @@ export default function App() {
                     onDeleteLine={handleDeleteLine}
                     onImportText={handleImportText}
                   />
-                ) : (
+                ) : inspectorTab === "visual" ? (
                   <VisualInspector
                     config={config}
                     onChange={(patch) => setConfig((prev) => ({ ...prev, ...patch }))}
+                  />
+                ) : (
+                  <EditorialPanel
+                    editorial={editorial}
+                    takes={narrationTakes}
+                    hasAudio={Boolean(audioUrl) && !isExporting}
+                    currentTime={currentTime}
+                    duration={duration}
+                    clipTitle={config.songTitle}
+                    isComposing={isComposing}
+                    composeError={composeError}
+                    isDrafting={isDrafting}
+                    draftError={draftError}
+                    canDraft={lyrics.some((line) => !isNarrationLine(line))}
+                    onChange={(patch) => setEditorial((prev) => ({ ...prev, ...patch }))}
+                    onBrandChange={handleBrandChange}
+                    onTakeChange={handleTakeChange}
+                    onBeforeRecord={handleBeforeRecord}
+                    onDraftWithAi={handleDraftEditorial}
+                    onSeek={handleSeek}
                   />
                 )}
               </aside>
