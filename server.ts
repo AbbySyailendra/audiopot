@@ -1,7 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import fs from "fs/promises";
-import { createWriteStream } from "fs";
+import { createWriteStream, existsSync, readdirSync } from "fs";
 import os from "os";
 import path from "path";
 import { execFile } from "child_process";
@@ -17,6 +17,63 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+
+/**
+ * Pastikan ffmpeg/ffprobe terjangkau lewat PATH proses ini.
+ * Di Windows, PATH yang diubah installer (winget) baru terbaca oleh terminal
+ * yang dibuka setelahnya, sehingga server bisa gagal dengan "spawn ffmpeg ENOENT"
+ * walau ffmpeg sudah terpasang. Di sini foldernya dicari lalu ditambahkan ke PATH.
+ */
+function ensureFfmpegOnPath(): void {
+  const exe = process.platform === "win32" ? ".exe" : "";
+  const hasBoth = (dir: string) =>
+    existsSync(path.join(dir, `ffmpeg${exe}`)) && existsSync(path.join(dir, `ffprobe${exe}`));
+
+  const pathDirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  if (pathDirs.some(hasBoth)) return;
+
+  const candidates: string[] = [];
+  const custom = (process.env.FFMPEG_PATH || "").trim();
+  if (custom) candidates.push(custom.toLowerCase().endsWith(".exe") ? path.dirname(custom) : custom);
+
+  if (process.platform === "win32") {
+    candidates.push(
+      "C:\\ffmpeg\\bin",
+      "D:\\ffmpeg\\bin",
+      path.join(process.env.ProgramFiles || "C:\\Program Files", "ffmpeg", "bin"),
+      path.resolve(__dirname, "..", "..", "bin", "ffmpeg"),
+      path.resolve(__dirname, "..", "..", "bin", "ffmpeg", "bin"),
+    );
+    const localAppData = process.env.LOCALAPPDATA;
+    if (localAppData) {
+      candidates.push(path.join(localAppData, "Microsoft", "WinGet", "Links"));
+      const pkgRoot = path.join(localAppData, "Microsoft", "WinGet", "Packages");
+      try {
+        for (const pkg of readdirSync(pkgRoot)) {
+          if (!/ffmpeg/i.test(pkg)) continue;
+          const pkgDir = path.join(pkgRoot, pkg);
+          for (const sub of readdirSync(pkgDir)) {
+            candidates.push(path.join(pkgDir, sub, "bin"));
+          }
+        }
+      } catch {
+        // folder WinGet tidak ada - abaikan
+      }
+    }
+  }
+
+  const found = candidates.find(hasBoth);
+  if (found) {
+    process.env.PATH = `${found}${path.delimiter}${process.env.PATH || ""}`;
+    console.log(`[ffmpeg] Tidak ada di PATH, memakai: ${found}`);
+  } else {
+    console.warn(
+      "[ffmpeg] ffmpeg/ffprobe tidak ditemukan. Jalankan install.bat, atau set FFMPEG_PATH di .env ke folder bin ffmpeg.",
+    );
+  }
+}
+
+ensureFfmpegOnPath();
 
 function hasConfiguredGeminiKey(): boolean {
   const key = (process.env.GEMINI_API_KEY || "").trim();
